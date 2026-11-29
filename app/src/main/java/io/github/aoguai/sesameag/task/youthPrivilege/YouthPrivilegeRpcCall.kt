@@ -77,8 +77,14 @@ object YouthPrivilegeRpcCall {
         return request("youth100.homepage.query", JSONObject()
             .put("sceneCode", "YOUTH100").put("chInfo", CH_INFO).put("adCode", cityCode).apply {
                 io.github.aoguai.sesameag.hook.internal.LocationHelper.getLocation()?.let { location ->
-                    put("latitude", location.getDouble("latitude"))
-                    put("longitude", location.getDouble("longitude"))
+                    val latitude = location.optDouble("latitude", Double.NaN)
+                    val longitude = location.optDouble("longitude", Double.NaN)
+                    if (latitude.isFinite() && longitude.isFinite() &&
+                        latitude in -90.0..90.0 && longitude in -180.0..180.0
+                    ) {
+                        put("latitude", latitude)
+                        put("longitude", longitude)
+                    }
                 }
             })
     }

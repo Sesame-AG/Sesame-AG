@@ -272,7 +272,7 @@ class AntDodo : ModelTask() {
             Status.setFlagToday(StatusFlags.FLAG_ANTDODO_DAILY_COLLECT_DONE)
             Log.dodo("神奇物种卡片今日收集完成！")
         } else {
-            Log.error(TAG, "每日抽卡未确认完成，本次失败，不再回查或重抽 raw=$result")
+            Log.error(TAG, "每日抽卡结果未确认，已停止抽卡 raw=$result")
             TaskBlacklist.addToBlacklist(TASK_BLACKLIST_MODULE, "dailyCollect", "每日抽卡")
             TaskExecutionReport.current()?.recordException()
         }
@@ -299,9 +299,9 @@ class AntDodo : ModelTask() {
                 .filter { !rewards.containsKey(prefix + it.optString("cardInstanceId")) }
             if (currentCards.any { !it.has("scratchable") || (it.optBoolean("scratchable") && !it.has("scratched")) }) {
                 val instanceIds = currentCards.map { it.optString("cardInstanceId") }.toSet()
-                val refreshed = JSONObject(AntDodoRpcCall.homePage())
+                val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
                 if (!ResChecker.checkRes(TAG, "神奇物种新卡状态查询失败：", refreshed)) return false
-                val collections = refreshed.optJSONObject("data")?.optJSONArray("curCollection")
+                val collections = refreshed.optJSONObject("data")?.optJSONArray("animalForUserList")
                 val detail = (0 until (collections?.length() ?: 0)).mapNotNull { collections?.optJSONObject(it) }
                     .firstOrNull { it.optJSONObject("animal")?.optString("animalId") == animalId }
                     ?.optJSONObject("collectDetail")
@@ -349,7 +349,7 @@ class AntDodo : ModelTask() {
                 store.put(pendingKey, rewards)
             }
             if (attemptedKeys.isEmpty()) return false
-            val refreshed = JSONObject(AntDodoRpcCall.homePage())
+            val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
             if (!ResChecker.checkRes(TAG, "神奇物种刮卡状态查询失败：", refreshed)) {
                 if (!ApplicationHookConstants.isOffline()) {
                     attemptedKeys.forEach { TaskBlacklist.addToBlacklist(TASK_BLACKLIST_MODULE, "scratch:$it", "神奇物种刮卡") }
@@ -357,7 +357,7 @@ class AntDodo : ModelTask() {
                 }
                 return false
             }
-            val animals = refreshed.getJSONObject("data").getJSONArray("curCollection")
+            val animals = refreshed.getJSONObject("data").getJSONArray("animalForUserList")
             val detail = (0 until animals.length()).mapNotNull { animals.optJSONObject(it) }
                 .firstOrNull { it.optJSONObject("animal")?.optString("animalId") == animalId }
                 ?.optJSONObject("collectDetail")
@@ -375,7 +375,7 @@ class AntDodo : ModelTask() {
                 store.put(pendingKey, rewards)
             }
             if (detail == null || rewards.keys.any { it.startsWith(prefix) }) {
-                Log.error(TAG, "神奇物种刮卡未确认成功，保留原记录防重放，不再回查：$animalId")
+                Log.error(TAG, "神奇物种刮卡结果未确认，已停止刮卡：$animalId")
                 attemptedKeys.filter { rewards.containsKey(it) }.forEach {
                     TaskBlacklist.addToBlacklist(TASK_BLACKLIST_MODULE, "scratch:$it", "神奇物种刮卡")
                 }
