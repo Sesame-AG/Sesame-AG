@@ -5,6 +5,7 @@ import io.github.aoguai.sesameag.data.StatusFlags
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.task.common.GameCenterPlayRpcCall
 import io.github.aoguai.sesameag.task.common.NonDurationGameTask
+import io.github.aoguai.sesameag.task.TaskExecutionOutcome
 import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.common.TaskFlowAction
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
@@ -25,22 +26,23 @@ import kotlin.coroutines.EmptyCoroutineContext
 private const val TAG = "OrchardChouChouLe"
 private const val ACTIVITY_STATE_KEY = "orchard_draw_activity"
 
-internal fun AntOrchard.runOrchardChouChouLe(userId: String) {
+internal fun AntOrchard.runOrchardChouChouLe(userId: String): TaskExecutionOutcome {
     try {
         require(userId.isNotBlank()) { "农场抽抽乐缺少 userId" }
-        if (ApplicationHookConstants.isOffline()) return
+        if (ApplicationHookConstants.isOffline()) return TaskExecutionOutcome.CANCELLED
 
-        val dataStore = UserDataStoreManager.getInstance(userId) ?: return
+        val dataStore = UserDataStoreManager.getInstance(userId)
+            ?: throw IllegalStateException("农场抽抽乐账号存储不可用")
         val activityState = dataStore.get(ACTIVITY_STATE_KEY, String::class.java)?.let(::JSONObject) ?: JSONObject()
         val adapter = OrchardDrawTaskFlowAdapter(this, dataStore, activityState)
-        if (!adapter.isActivityActive() && !adapter.shouldProbeNewRound()) return
+        if (!adapter.isActivityActive() && !adapter.shouldProbeNewRound()) return TaskExecutionOutcome.SKIPPED
         val entry = JSONObject(AntOrchardRpcCall.enterDrawActivity())
         adapter.recordActivityResponse(entry)
         val entrySuccess = if (entry.has("success")) entry.optBoolean("success")
             else entry.optString("code") == "100000000" || ResChecker.checkRes(TAG, entry)
         if (!entrySuccess) {
             Log.error(TAG, "农场抽抽乐活动查询失败 raw=$entry")
-            return
+            return TaskExecutionOutcome.FAILED
         }
         val activity = entry.getJSONObject("drawActivity")
         val activityId = activity.getString("activityId")
@@ -49,20 +51,21 @@ internal fun AntOrchard.runOrchardChouChouLe(userId: String) {
             .put("startTime", activity.optLong("startTime"))
             .put("endTime", activity.optLong("endTime"))
         dataStore.put(ACTIVITY_STATE_KEY, activityState.toString())
-        if (!adapter.isActivityActive()) return
+        if (!adapter.isActivityActive()) return TaskExecutionOutcome.SKIPPED
         require(entry.getJSONObject("drawAsset").getInt("blance") >= 0) { "农场抽抽乐余额无效" }
 
         val taskResult = TaskFlowEngine(
             adapter,
             roundSleepMs = executeIntervalInt.toLong(),
         ).run()
-        if (taskResult.interrupted || ApplicationHookConstants.isOffline() || !adapter.isActivityActive()) return
+        if (taskResult.interrupted || ApplicationHookConstants.isOffline()) return TaskExecutionOutcome.CANCELLED
+        if (!adapter.isActivityActive()) return TaskExecutionOutcome.SKIPPED
 
         val synced = JSONObject(AntOrchardRpcCall.syncDrawBalance(activityId))
         adapter.recordActivityResponse(synced)
         if (!ResChecker.checkRes(TAG, synced)) {
             Log.error(TAG, "农场抽抽乐余额同步失败 raw=$synced")
-            return
+            return TaskExecutionOutcome.FAILED
         }
         var balance = synced.getJSONObject("drawAsset").getInt("blance")
         require(balance >= 0) { "农场抽抽乐同步余额无效" }
@@ -72,7 +75,7 @@ internal fun AntOrchard.runOrchardChouChouLe(userId: String) {
             adapter.recordActivityResponse(response)
             if (!ResChecker.checkRes(TAG, response)) {
                 Log.error(TAG, "农场抽抽乐抽奖失败 activityId=$activityId times=$balance raw=$response")
-                return
+                return TaskExecutionOutcome.FAILED
             }
             val prizes = response.optJSONArray("drawResultList")
             if (prizes != null) {
@@ -85,14 +88,22 @@ internal fun AntOrchard.runOrchardChouChouLe(userId: String) {
             require(balance >= 0) { "农场抽抽乐抽奖后余额无效" }
             Log.orchard("农场抽抽乐剩余次数: $balance")
             if (balance >= previousBalance) {
-                Log.error(TAG, "农场抽抽乐余额未推进，保留后续调度回查 raw=$response")
-                return
+                Log.error(TAG, "农场抽抽乐余额未推进，停止本次抽奖 raw=$response")
+                return TaskExecutionOutcome.FAILED
             }
             // 剩余次数大于零时按农场 executeInterval 配置衔接下一次抽奖。
             if (balance > 0) CoroutineUtils.sleepCompat(executeIntervalInt.toLong())
         }
+        return when {
+            ApplicationHookConstants.isOffline() -> TaskExecutionOutcome.CANCELLED
+            taskResult.failureCount > 0 -> TaskExecutionOutcome.FAILED
+            else -> TaskExecutionOutcome.SUCCESS
+        }
     } catch (t: Throwable) {
+        if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+        TaskExecutionReport.current()?.recordException()
         Log.printStackTrace(TAG, "农场抽抽乐处理异常:", t)
+        return TaskExecutionOutcome.FAILED
     }
 }
 

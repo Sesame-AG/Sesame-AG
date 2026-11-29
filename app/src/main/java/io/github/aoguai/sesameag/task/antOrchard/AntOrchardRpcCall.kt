@@ -427,6 +427,13 @@ object AntOrchardRpcCall {
             "[{\"manurePotNOs\":\"$manurePotNOs\",\"requestType\":\"NORMAL\",\"sceneCode\":\"ORCHARD\",\"source\":\"$source\",\"version\":\"$VERSION\"}]",
         )
 
+    fun listTaskByIds(taskIds: List<String>, sceneCode: String): String = RequestManager.requestString(
+        "com.alipay.antieptask.listTaskByIdsantorchard",
+        JSONArray().put(JSONObject().put("extend", JSONObject().put("plantScene", "MAIN"))
+            .put("requestType", "NORMAL").put("sceneCode", sceneCode).put("source", ENTRY_SOURCE)
+            .put("taskTypeList", JSONArray(taskIds)).put("version", VERSION)).toString(),
+    )
+
     fun listStarTasks(): String = RequestManager.requestString(
         "com.alipay.antiep.listTask",
         JSONArray().put(JSONObject().put("extend", JSONObject().put("taskIdList", JSONArray(listOf(
@@ -442,11 +449,15 @@ object AntOrchardRpcCall {
         taskType: String,
         source: String = ENTRY_SOURCE,
         outBizNo: String = "${userId}${System.currentTimeMillis()}",
+        requestType: String = "NORMAL",
     ): String = RequestManager.requestString(
         "com.alipay.antiep.finishTask",
-        JSONArray().put(JSONObject().put("outBizNo", outBizNo).put("requestType", "NORMAL")
+        JSONArray().put(JSONObject().put("outBizNo", outBizNo).put("requestType", requestType)
             .put("sceneCode", sceneCode).put("source", source).put("taskType", taskType)
-            .put("version", VERSION).apply { if (userId.isNotBlank()) put("userId", userId) }).toString(),
+            .apply {
+                if (requestType == "NORMAL") put("version", VERSION)
+                if (userId.isNotBlank()) put("userId", userId)
+            }).toString(),
     )
 
     fun triggerTbTask(

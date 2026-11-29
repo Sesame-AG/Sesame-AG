@@ -136,7 +136,7 @@ class AntOrchard : ModelTask() {
         modelFields.addField(
             BooleanModelField("orchardAutoPlant", "果树 | 自动播种", false)
                 .withPortScope(ConfigPortScope.GENERIC)
-                .withDesc("地块未选种时，使用第一个有库存的种子并回查确认；不执行实物兑换。")
+                .withDesc("地块未选种时，自动选择第一个有库存的种子。")
                 .also { orchardAutoPlant = it },
         )
         modelFields.addField(
@@ -194,11 +194,16 @@ class AntOrchard : ModelTask() {
     private val continuationQueue = SerialTaskQueue()
 
     internal fun resumeTasksAfterGoldenBeanProgress() {
-        if (!isEnable() || receiveOrchardTaskAward.value != true) return
-        if (!Status.hasFlagToday(StatusFlags.FLAG_ANTORCHARD_TASKS_DONE)) {
-            scheduleOrchardContinuation("daily", System.currentTimeMillis())
+        if (!isEnable()) return
+        if (receiveOrchardTaskAward.value == true) {
+            if (!Status.hasFlagToday(StatusFlags.FLAG_ANTORCHARD_TASKS_DONE)) {
+                scheduleOrchardContinuation("daily", System.currentTimeMillis())
+            }
+            scheduleOrchardContinuation("star", System.currentTimeMillis())
         }
-        scheduleOrchardContinuation("star", System.currentTimeMillis())
+        if (orchardChouChouLe.value == true) {
+            scheduleOrchardContinuation("chouchoule", System.currentTimeMillis())
+        }
     }
 
     private fun scheduleOrchardContinuation(action: String, triggerAtMs: Long): Boolean {
@@ -242,11 +247,11 @@ class AntOrchard : ModelTask() {
 
     internal fun triggerPersistentContinuation(payloadJson: String, scheduleId: String, source: String): Boolean {
         val payload = JSONObject(payloadJson)
-        var homeGameNextAt: Long? = null
+        var nextAt: Long? = null
         return executePersistentChild(
             scheduleId = scheduleId, ownerUserId = payload.optString("owner_user_id"),
             sessionEpoch = payload.optLong("session_epoch"), source = source, workflowQueue = continuationQueue,
-            afterExecution = { homeGameNextAt?.let { scheduleOrchardContinuation("home_games", it) } },
+            afterExecution = { nextAt?.let { scheduleOrchardContinuation(payload.getString("action"), it) } },
         ) {
             val date = Calendar.getInstance()
             if (!isEnable() || payload.optString("day") != "${date[Calendar.YEAR]}-${date[Calendar.DAY_OF_YEAR]}") {
@@ -257,6 +262,10 @@ class AntOrchard : ModelTask() {
             val action = payload.optString("action")
             if (action == "money_tree") {
                 return@executePersistentChild if (receiveMoneyTreeReward()) TaskExecutionOutcome.SUCCESS else TaskExecutionOutcome.FAILED
+            }
+            if (action == "chouchoule") {
+                if (orchardChouChouLe.value != true) return@executePersistentChild TaskExecutionOutcome.SKIPPED
+                return@executePersistentChild runOrchardChouChouLe(payload.getString("owner_user_id"))
             }
             if (receiveOrchardTaskAward.value != true) return@executePersistentChild TaskExecutionOutcome.SKIPPED
             val adapter = when (action) {
@@ -269,11 +278,11 @@ class AntOrchard : ModelTask() {
                 }
             }
             val result = TaskFlowEngine(adapter, roundSleepMs = executeIntervalInt.toLong()).run()
-            if (action == "home_games" && !result.interrupted) homeGameNextAt = result.deferredUntil
+            if (!result.interrupted) nextAt = result.deferredUntil
             when {
                 result.interrupted -> TaskExecutionOutcome.CANCELLED
                 result.failureCount > 0 -> TaskExecutionOutcome.FAILED
-                homeGameNextAt != null -> TaskExecutionOutcome.DEFERRED
+                nextAt != null -> TaskExecutionOutcome.DEFERRED
                 result.completed -> TaskExecutionOutcome.SUCCESS
                 else -> TaskExecutionOutcome.SKIPPED
             }
@@ -889,6 +898,7 @@ class AntOrchard : ModelTask() {
             val daily = TaskFlowEngine(OrchardDailyTaskFlowAdapter(), roundSleepMs = executeIntervalInt.toLong()).run()
             if (!daily.interrupted) {
                 PersistentScheduleRegistry.removeByDedupeKey(ApplicationHook.appContext, "orchard_${this.userId}::daily")
+                daily.deferredUntil?.let { scheduleOrchardContinuation("daily", it) }
             }
             val star = TaskFlowEngine(OrchardDailyTaskFlowAdapter(starTasks = true), roundSleepMs = 0L).run()
             if (!star.interrupted) {
@@ -1038,7 +1048,32 @@ class AntOrchard : ModelTask() {
                     .put("resultCode", "")
                     .put("resultDesc", "orchardListTask返回空")
             }
-            return JSONObject(response)
+            val result = JSONObject(response)
+            if (!starTasks && isOrchardRpcSuccessResponse(result)) {
+                val tasks = result.optJSONArray("taskList")
+                val staged = (0 until (tasks?.length() ?: 0)).mapNotNull { tasks?.optJSONObject(it) }
+                    .filter { it.optString("actionType") == "MULTI_STAGE" && it.optString("taskPlantType") == "ANTIEP" }
+                for ((scene, entries) in staged.groupBy { it.getString("sceneCode") }) {
+                    val detail = JSONObject(AntOrchardRpcCall.listTaskByIds(entries.map { it.getString("taskId") }, scene))
+                    if (!isOrchardRpcSuccessResponse(detail)) return detail
+                    val groups = detail.getJSONArray("taskGroupInfoList")
+                    for (groupIndex in 0 until groups.length()) {
+                        val infos = groups.getJSONObject(groupIndex).getJSONArray("taskInfoList")
+                        for (index in 0 until infos.length()) {
+                            val info = infos.getJSONObject(index)
+                            val base = info.getJSONObject("taskBaseInfo")
+                            val task = entries.firstOrNull { it.optString("taskId") == base.optString("taskType") } ?: continue
+                            val rights = info.getJSONObject("taskRights")
+                            task.put("taskBaseInfo", base).put("taskRights", rights)
+                                .put("taskStatus", base.getString("taskStatus"))
+                            for (key in listOf("rightsTimes", "rightsTimesLimit", "alreadyReceiveAwardCount", "totalAwardCount")) {
+                                if (rights.has(key)) task.put(key, rights.get(key))
+                            }
+                        }
+                    }
+                }
+            }
+            return result
         }
 
         override fun isQuerySuccess(response: JSONObject): Boolean =
@@ -1110,7 +1145,10 @@ class AntOrchard : ModelTask() {
         }
 
         override fun mapPhase(item: TaskFlowItem): TaskFlowPhase =
-            when (item.status.uppercase()) {
+            if (item.raw?.optJSONObject("taskBaseInfo")?.optString("taskProdPlayType") == "MINI_GAME_MULTI_STAGE_VISIT_FLOAT_BALL") {
+                if (item.current != null && item.limit != null && item.current >= item.limit) TaskFlowPhase.TERMINAL
+                else TaskFlowPhase.READY_TO_COMPLETE
+            } else when (item.status.uppercase()) {
                 "FINISHED",
                 "COMPLETE",
                 "WAIT_RECEIVE",
@@ -1124,7 +1162,9 @@ class AntOrchard : ModelTask() {
                 "WAIT_COMPLETE",
                 -> {
                     when {
-                        item.actionType == "ANTFOREST_DEFOLIATION" -> TaskFlowPhase.BUSINESS_ACTION
+                        item.actionType == "ANTFOREST_DEFOLIATION" ||
+                            item.id == "goldenbean_receive3000bean" || item.id == "ORCHARD_NCLY_ZADAN2_500" ->
+                            TaskFlowPhase.BUSINESS_ACTION
 
                         item.raw?.let(::isSupportedTaobaoVisitTask) == true -> TaskFlowPhase.READY_TO_COMPLETE
 
@@ -1132,7 +1172,8 @@ class AntOrchard : ModelTask() {
                             item.actionType == "XLIGHT" ||
                             item.raw?.let(::orchardGamePlayContract) != null ||
                             GameCenterPlayRpcCall.resolveTaskAction(item.raw).action == GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT ||
-                            hasOrdinaryFinishTaskContract(item) -> TaskFlowPhase.READY_TO_COMPLETE
+                            (!userId.isNullOrBlank() && item.sceneCode.isNotBlank() && item.type.isNotBlank()) ->
+                            TaskFlowPhase.READY_TO_COMPLETE
 
                         else -> TaskFlowPhase.UNKNOWN
                     }
@@ -1230,6 +1271,47 @@ class AntOrchard : ModelTask() {
                 )
                 return TaskFlowActionResult.success(refreshAfterAction = true)
             }
+            val base = task.optJSONObject("taskBaseInfo")
+            if (base?.optString("taskProdPlayType") == "MINI_GAME_MULTI_STAGE_VISIT_FLOAT_BALL") {
+                val stage = task.getInt("rightsTimes")
+                val params = when (val value = base.get("prodPlayParam")) {
+                    is JSONObject -> value
+                    is String -> JSONObject(value)
+                    else -> throw IllegalArgumentException("农场阶段配置无法解析: $base")
+                }
+                val seconds = params.getJSONArray("miniGameMultiVisitFloatBallConfigList")
+                    .getJSONObject(stage).getInt("timeCount")
+                require(seconds >= 0) { "农场阶段时长无效: $seconds" }
+                val store = io.github.aoguai.sesameag.util.UserDataStoreManager.getInstance(userId.orEmpty())
+                    ?: return TaskFlowActionResult.failure(TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
+                        message = "无法保存农场阶段计时", detail = orchardActionDetail(item, "multiStage"))
+                val timerKey = "orchard_stage:${item.sceneCode}:${item.id}:$stage"
+                if (seconds > 0) {
+                    val now = System.currentTimeMillis()
+                    val readyAt = store.get(timerKey, Long::class.javaObjectType)?.takeIf {
+                        io.github.aoguai.sesameag.util.TimeUtil.isSameDay(it, now)
+                    } ?: (now + seconds * 1000L).also { store.put(timerKey, it, requirePersistence = true) }
+                    if (now < readyAt) return TaskFlowActionResult.defer(
+                        DeferredReason.TIME_WINDOW, "农场阶段浏览计时", deferredUntil = readyAt,
+                    )
+                }
+                val response = JSONObject(AntOrchardRpcCall.finishTask(
+                    userId = if (stage == 0) userId.orEmpty() else "", sceneCode = item.sceneCode, taskType = item.type,
+                    source = if (stage == 0) ENTRY_SOURCE else "H5", requestType = if (stage == 0) "NORMAL" else "H5",
+                    outBizNo = "${item.type}_${stage}_${System.currentTimeMillis()}",
+                ))
+                if (!isOrchardRpcSuccessResponse(response)) return buildOrchardTaskFailureResult(
+                    response, item.id, item.title, "multiStage", "AntOrchardRpcCall.finishTask", item,
+                )
+                val award = response.optJSONObject("finishAwardResultVO")
+                if (award == null || award.optInt("stage", -1) != stage + 1 || award.optInt("deltaAwardCount", 0) <= 0) {
+                    return TaskFlowActionResult.failure(TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
+                        message = "农场阶段完成未确认发奖", rpc = "AntOrchardRpcCall.finishTask", raw = response.toString())
+                }
+                store.remove(timerKey)
+                Log.orchard("农场阶段任务[${item.title}] 第${stage + 1}阶段获得${award.optInt("deltaAwardCount")}g肥料")
+                return TaskFlowActionResult.success()
+            }
             val gameAction = GameCenterPlayRpcCall.resolveTaskAction(task)
             if (gameAction.action == GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT) {
                 return kotlinx.coroutines.runBlocking(
@@ -1246,7 +1328,7 @@ class AntOrchard : ModelTask() {
                     "orchard_game:${item.sceneCode}:${item.id}:${item.progress}", contract,
                 )
                 if (!result.success || result.deferredReason != null) return result
-                Log.orchard("农场乐园任务[${item.title}]时长上报已接受，继续任务完成闭环")
+                Log.orchard("农场乐园任务[${item.title}]时长已上报")
                 if (starTasks) return completeStarTask(item)
                 return executeOrchardFinishTask(
                     action = "GAME_PLAY",
@@ -1344,9 +1426,6 @@ class AntOrchard : ModelTask() {
                 logLinkedTaskHints(response)
             }
         }
-
-        private fun hasOrdinaryFinishTaskContract(item: TaskFlowItem): Boolean =
-            !userId.isNullOrBlank() && item.sceneCode.isNotBlank() && item.type.isNotBlank()
 
         private fun orchardGamePlayContract(task: JSONObject): GameCenterPlayRpcCall.Contract? {
             val display = task.optJSONObject("taskDisplayConfig") ?: return null
@@ -2653,7 +2732,7 @@ class AntOrchard : ModelTask() {
                     ),
                 )
             if (!isOrchardRpcSuccessResponse(initialResponse)) {
-                Log.orchard("回访奖励查询失败 raw=$initialResponse")
+                Log.error(TAG, "回访奖励查询失败 raw=$initialResponse")
                 return
             }
 
@@ -2670,7 +2749,7 @@ class AntOrchard : ModelTask() {
                     initialResponse
                 }
             if (!isOrchardRpcSuccessResponse(awardResponse)) {
-                Log.orchard("回访奖励领取失败 raw=$awardResponse")
+                Log.error(TAG, "回访奖励领取失败 raw=$awardResponse")
                 return
             }
 
@@ -2686,8 +2765,13 @@ class AntOrchard : ModelTask() {
             if (hasAwardReceived) {
                 Status.setFlagToday(StatusFlags.FLAG_ANTORCHARD_WIDGET_DAILY_AWARD)
                 Log.orchard("回访奖励领取完成")
+            } else if (awardResponse.opt("canCollect") == false &&
+                awardResponse.opt("needManualReceive") == false &&
+                awardResponse.has("manureCount") && awardResponse.optInt("manureCount", -1) == 0) {
+                Status.setFlagToday(StatusFlags.FLAG_ANTORCHARD_WIDGET_DAILY_AWARD)
+                Log.orchard("回访奖励已无待领取余额")
             } else {
-                Log.orchard("回访奖励已全部领取或无可领取奖励")
+                Log.error(TAG, "回访奖励状态未确认 raw=$awardResponse")
             }
         } catch (t: Throwable) {
             Log.printStackTrace(TAG, "receiveOrchardVisitAward err:", t)
