@@ -49,12 +49,13 @@ object FriendGuard {
             Log.record(logTag, "$sceneName 跳过自己账号[$normalized]")
             return true
         }
-        val relation = FriendRepository.relationOf(normalized)
+        val config = FriendRepository.current()
+        val relation = FriendRepository.relationOf(normalized, config)
         if (relation == FriendRelation.UNKNOWN) {
             Log.record(logTag, "$sceneName 跳过[$normalized]：好友信息不存在")
             return true
         }
-        if (FriendRepository.isGlobalBlocked(normalized)) {
+        if (config.profiles[normalized]?.globalBlocked == true) {
             val maskName = UserMap.getMaskName(normalized) ?: normalized
             Log.record(logTag, "$sceneName 跳过[$maskName]：好友中心全局黑名单")
             return true

@@ -125,11 +125,11 @@ object FriendRepository {
     }
 
     @JvmStatic
-    fun relationOf(userId: String?): FriendRelation {
+    fun relationOf(userId: String?, config: FriendCenterConfig? = null): FriendRelation {
         val normalized = userId?.trim().orEmpty()
         if (normalized.isEmpty()) return FriendRelation.UNKNOWN
         if (normalized == UserMap.currentUid) return FriendRelation.SELF
-        current().profiles[normalized]?.let { profile ->
+        (config ?: current()).profiles[normalized]?.let { profile ->
             if (profile.removed || profile.relation == FriendRelation.REMOVED) {
                 return FriendRelation.REMOVED
             }
@@ -200,15 +200,25 @@ object FriendRepository {
         val friend = friendUserId?.trim().orEmpty()
         val module = moduleKey.trim()
         if (owner.isEmpty() || friend.isEmpty() || module.isEmpty()) return false
-        return update(owner) { config ->
-            val profile = config.profiles.getOrPut(friend) { FriendProfile(userId = friend) }
-            if (!profile.removed && profile.relation != FriendRelation.REMOVED) {
-                UserMap.getUserMap(owner)[friend]?.let { applyUserEntity(profile, it, owner) }
+        return try {
+            Files.withAccountLock(owner) {
+                val config = load(owner)
+                val existing = config.profiles[friend]
+                val profile = existing ?: FriendProfile(userId = friend)
+                val profileChanged = if (!profile.removed && profile.relation != FriendRelation.REMOVED) {
+                    UserMap.getUserMap(owner)[friend]?.let { applyUserEntity(profile, it, owner) } == true
+                } else false
+                val previous = profile.capabilities[module]
+                val capabilityChanged = previous == null || previous.state != capability.state ||
+                    previous.source != capability.source || previous.reason != capability.reason
+                if (existing != null && !profileChanged && !capabilityChanged) return@withAccountLock true
+                if (capabilityChanged) profile.capabilities[module] = capability
+                config.profiles[friend] = profile
+                save(owner, config)
             }
-            val previous = profile.capabilities[module]
-            if (previous == null || previous.state != capability.state || previous.source != capability.source || previous.reason != capability.reason) {
-                profile.capabilities[module] = capability
-            }
+        } catch (e: Exception) {
+            Log.printStackTrace(TAG, "更新好友中心失败，保留原配置", e)
+            false
         }
     }
 
@@ -244,18 +254,23 @@ object FriendRepository {
         groups = config.groups.map { it.copy(memberIds = LinkedHashSet(it.memberIds)) }.toMutableList()
     )
 
-    private fun applyUserEntity(profile: FriendProfile, entity: UserEntity, currentUserId: String) {
+    private fun applyUserEntity(profile: FriendProfile, entity: UserEntity, currentUserId: String): Boolean {
         val userId = entity.userId?.trim().orEmpty()
-        profile.userId = userId
-        profile.displayName = entity.showName.ifBlank { entity.fullName }.ifBlank { userId }
-        profile.friendStatus = entity.friendStatus
-        profile.removed = false
-        profile.relation = when {
+        val displayName = entity.showName.ifBlank { entity.fullName }.ifBlank { userId }
+        val relation = when {
             userId == currentUserId -> FriendRelation.SELF
             entity.friendStatus == MUTUAL_FRIEND_STATUS -> FriendRelation.MUTUAL
             entity.friendStatus != null -> FriendRelation.ONE_WAY
             else -> FriendRelation.UNKNOWN
         }
+        val changed = profile.userId != userId || profile.displayName != displayName ||
+            profile.friendStatus != entity.friendStatus || profile.removed || profile.relation != relation
+        profile.userId = userId
+        profile.displayName = displayName
+        profile.friendStatus = entity.friendStatus
+        profile.removed = false
+        profile.relation = relation
+        return changed
     }
 
     private fun pruneGroups(config: FriendCenterConfig) {

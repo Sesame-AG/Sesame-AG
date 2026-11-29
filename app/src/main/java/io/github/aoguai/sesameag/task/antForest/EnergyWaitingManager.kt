@@ -403,7 +403,7 @@ object EnergyWaitingManager {
             if (PersistentLaunchPolicy.isFrontLaunchDisabled(registeredSchedule.lastError)) {
                 if (loggedFrontLaunchDisabledWaitingTasks.add(task.taskId)) {
                     Log.forest(
-                        "森林蹲点持久任务[${task.taskId}][${task.getUserTypeTag()}${task.userName}]已因禁止系统调度前台拉起目标应用降级为仅进程存活时等待，需手动打开目标应用后恢复",
+                        "森林蹲点[${task.taskId}][${task.getUserTypeTag()}${task.userName}]等待中；目标应用退出后需手动打开恢复",
                     )
                 }
             } else {
@@ -718,10 +718,6 @@ object EnergyWaitingManager {
                     finalBombEndTime = 0L
                     Log.forest("⭐️ [主号|$userName]不检查保护罩，到时间直接收取")
                 }
-
-                // 注释：原本的时间有效性检查已删除
-                // 因为 addWaitingTask 只在 produceTime > serverTime 时被调用
-                // 所以 produceTime <= currentTime 的情况几乎不会发生
 
                 // 检查等待时间是否过长
                 val waitTime = produceTime - currentTime

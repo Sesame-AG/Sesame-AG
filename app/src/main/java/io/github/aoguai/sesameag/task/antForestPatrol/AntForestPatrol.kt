@@ -54,7 +54,7 @@ class AntForestPatrol : ModelTask() {
             .withDesc("独立完成各开放区域的可执行任务并领取骰子；开启新版巡护后继续掷骰。步数任务依赖实际步数。")
             .also { monopolyTasks = it })
         addField(BooleanModelField("legacyPatrol", "旧版巡护 | 开启", false)
-            .withDesc("保留原路线选择、步数兑换与巡护机会补兑，可与新版同时开启。")
+            .withDesc("选择路线、兑换步数并补充巡护机会，可与新版同时开启。")
             .also { legacyPatrol = it })
         addField(BooleanModelField("combineAnimalPiece", "旧版巡护 | 合成动物碎片", false)
             .also { combineAnimalPiece = it })
@@ -289,7 +289,7 @@ class AntForestPatrol : ModelTask() {
     private fun isCreatureExpired(animal: JSONObject): Boolean {
         val energy = animal.optJSONObject("robEnergyVO") ?: return false
         if (energy.optInt("robRemainDays", -1) > 0 ||
-            energy.optString("robEnergyStatus") == "WORKING" || energy.opt("robEnergyStopped") == false
+            energy.optString("robEnergyStatus") == "WORKING"
         ) return false
         return energy.optInt("robRemainDays", -1) == 0 || energy.opt("robEnergyStopped") == true
     }

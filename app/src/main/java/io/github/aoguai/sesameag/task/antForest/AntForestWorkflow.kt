@@ -10,7 +10,7 @@ import org.json.JSONObject
 private val FOREST_TAG: String = AntForest::class.java.simpleName
 
 private fun logVisibleEnergyCollectionDisabled() {
-    Log.forest("收集能量开关关闭：仅跳过自己、好友和 PK 森友的可见绿色能量球收集相关链路；独立奖励任务仍按各自开关执行")
+    Log.forest("未开启收集能量，跳过绿色能量球收取")
 }
 
 private fun AntForest.runForestWateringWorkflow(tc: TimeCounter, beforeCollect: Boolean) {
@@ -86,7 +86,7 @@ internal suspend fun AntForest.runForestPreparationAndCollectionWorkflow(tc: Tim
         collectFriendEnergyCoroutine()
         tc.countDebug("好友排行榜补全（同步）")
     } else {
-        Log.forest("收能量未开启，跳过好友主页扫描；好友礼盒/复活能量仅随已获取好友主页处理")
+        Log.forest("未开启收集能量，跳过好友主页扫描")
         tc.countDebug("跳过好友主页扫描（收能量未开启）")
     }
 

@@ -249,7 +249,7 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
                     }
 
                 if (!lotteryHandled) {
-                    Log.forest("${s.name} 抽奖闭环未完成，保留后续重试")
+                    Log.forest("${s.name} 抽奖未完成，等待重试")
                     return@runCatching
                 }
 
@@ -580,7 +580,7 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
                         type = taskType,
                         sceneCode = sceneCode,
                         blacklistKeys = listOf(taskType).filter { it.isNotBlank() },
-                        progress = "$rightsTimes/$rightsTimesLimit",
+                        progress = "$rightsTimes/$rightsTimesLimit received=${taskRights.optString("alreadyReceiveAwardCount")}",
                         current = rightsTimes,
                         limit = rightsTimesLimit.takeIf { it > 0 },
                         raw =
@@ -609,13 +609,34 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
                 }
 
                 TaskStatus.RECEIVED.name, "HAS_RECEIVED", "DONE", "COMPLETED" -> {
-                    TaskFlowPhase.TERMINAL
+                    if (item.current != null && item.limit != null && item.current < item.limit) {
+                        if (requiresExternalBusinessAction(item)) TaskFlowPhase.BUSINESS_ACTION else TaskFlowPhase.READY_TO_COMPLETE
+                    } else TaskFlowPhase.TERMINAL
                 }
 
                 else -> {
                     TaskFlowPhase.UNKNOWN
                 }
             }
+
+        override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean =
+            previous.current != null && current.current != null && current.current > previous.current
+
+        override fun isPendingActionResolved(
+            item: TaskFlowItem,
+            action: TaskFlowAction,
+            response: JSONObject,
+            items: List<TaskFlowItem>,
+            submitted: JSONObject?,
+        ): Boolean? {
+            if (action != TaskFlowAction.RECEIVE) return null
+            val refreshed = items.firstOrNull { isSameTask(item, it) } ?: return null
+            val before = item.raw?.optJSONObject("taskInfo")?.optJSONObject("taskRights")
+                ?.optString("alreadyReceiveAwardCount")?.toIntOrNull() ?: return null
+            val after = refreshed.raw?.optJSONObject("taskInfo")?.optJSONObject("taskRights")
+                ?.optString("alreadyReceiveAwardCount")?.toIntOrNull() ?: return null
+            return after > before
+        }
 
         override fun complete(item: TaskFlowItem): TaskFlowActionResult {
             val taskBaseInfo = taskBaseInfo(item) ?: return missingTaskData(item, "complete")
@@ -670,7 +691,7 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
                         detail = actionDetail(item, TaskFlowAction.COMPLETE),
                     )
                 }
-                Log.forest("${scene.name} 时长上报已接受: ${item.title}，继续原任务完成闭环")
+                Log.forest("${scene.name} 时长已上报: ${item.title}")
             }
             val exchangeDrawTask = isExchangeDrawTask(item)
             val response =
@@ -724,7 +745,13 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
         override fun actionKey(
             item: TaskFlowItem,
             action: TaskFlowAction,
-        ): String = "${action.logName}:${item.sceneCode}#${item.type}:${item.current ?: 0}"
+        ): String {
+            val progress = if (action == TaskFlowAction.RECEIVE) {
+                item.raw?.optJSONObject("taskInfo")?.optJSONObject("taskRights")?.optString("alreadyReceiveAwardCount")
+                    ?: item.current?.toString().orEmpty()
+            } else item.current?.toString().orEmpty()
+            return "${action.logName}:${item.sceneCode}#${item.type}:$progress"
+        }
 
         override fun afterSuccess(
             item: TaskFlowItem,
