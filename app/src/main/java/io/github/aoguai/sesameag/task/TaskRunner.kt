@@ -628,7 +628,7 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     ) {
         Log.record(
             TAG,
-            "⏹ ${runSessionCheckDescription(check)}，停止统一任务闭环: stage=$stage owner=$runSessionOwnerUserId session=$runSessionEpoch current=${AccountSessionCoordinator.currentSession()}",
+            "⏹ ${runSessionCheckDescription(check)}，停止任务: stage=$stage owner=$runSessionOwnerUserId session=$runSessionEpoch current=${AccountSessionCoordinator.currentSession()}",
         )
     }
 

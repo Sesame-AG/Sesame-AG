@@ -71,14 +71,14 @@ fun AutomationContent(
         item {
             SectionTitle(
                 title = "账号与可执行槽位",
-                supportingText = "您可以自行选择账号移入/移出可执行槽位，移出槽位不会删除账号数据与配置。",
+                supportingText = "移入槽位的账号将执行自动任务。",
             )
         }
 
         if (userList.isEmpty()) {
             item {
                 Text(
-                    text = "还没有已载入的账号。请先打开目标应用，再返回模块同步当前账号。",
+                    text = "暂无账号，请打开目标应用后返回同步。",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

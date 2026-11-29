@@ -328,7 +328,7 @@ fun FriendCenterScreen(
                     item {
                         Text(
                             if (state.stats.total == 0 && state.searchQuery.isBlank() && state.filter == FriendCenterFilter.ALL) {
-                                "还没有好友快照。请先打开目标应用并点右上角刷新，再回到这里查看。"
+                                "暂无好友，请先打开目标应用，再返回刷新。"
                             } else {
                                 "无匹配好友。"
                             },
@@ -414,7 +414,7 @@ fun FriendCenterScreen(
                 }
                 if (state.groups.isEmpty()) {
                     item {
-                        Text("暂无分组。创建后可在好友行或分组编辑区添加成员。", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("暂无分组", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
                     items(state.groups, key = { it.id }) { group ->

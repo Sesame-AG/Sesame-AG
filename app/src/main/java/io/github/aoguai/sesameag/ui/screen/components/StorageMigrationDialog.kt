@@ -20,10 +20,10 @@ fun StorageMigrationDialog(state: PrivateStorage.State, onMigrate: () -> Unit, o
         title = { Text("迁移配置与日志") },
         text = {
             Column {
-                Text(if (state.busy || state.needsInspection) state.message else "${state.message}\n\n备份和迁移会关闭目标应用，请先完成其中的操作。操作开始后，请保持本应用在前台，等待完成后再操作。")
+                Text(if (state.busy || state.needsInspection) state.message else "${state.message}\n\n备份和迁移会关闭目标应用，请先完成其中的操作，并保持本应用在前台直至完成。")
                 if (state.busy) {
                     Spacer(Modifier.height(16.dp))
-                    Text("请保持本应用在前台，等待操作完成。期间不要返回、切换应用、锁屏、打开目标应用或清理后台。")
+                    Text("正在处理，请保持本应用在前台，不要打开目标应用或清理后台。")
                     Spacer(Modifier.height(16.dp))
                     LinearProgressIndicator()
                 }

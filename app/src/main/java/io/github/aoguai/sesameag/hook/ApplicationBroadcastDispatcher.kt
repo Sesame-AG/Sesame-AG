@@ -287,7 +287,7 @@ internal object ApplicationBroadcastDispatcher {
                 )
             if (schedule.lastError != null) {
                 if (PersistentLaunchPolicy.isFrontLaunchDisabled(schedule.lastError)) {
-                    record(TAG, "已禁止系统调度前台拉起目标应用，预唤醒任务降级为仅进程存活时等待")
+                    record(TAG, "自动拉起已关闭，预唤醒仅在目标应用运行时生效")
                 }
                 val delayMillis = execTime - now
                 record(TAG, "持久预唤醒注册失败，回退进程内等待 ${TimeUtil.formatDuration(delayMillis)}")

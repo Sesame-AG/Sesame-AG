@@ -114,19 +114,12 @@ fun TimeRuleEditor(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(if (disabled) "时间规则已关闭" else "时间规则已启用", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        if (disabled) "开启后才会参与任务执行" else "修改后将在保存时校验并写入配置",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 Switch(checked = !disabled, onCheckedChange = null)
             }
         }
 
-        if (disabled) {
-            Text("当前未启用时间规则", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
+        if (!disabled) {
             when (type) {
                 "HOUR_OF_DAY" -> {
                     val token = rules.firstOrNull()?.start

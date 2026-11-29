@@ -291,7 +291,7 @@ fun OnceDailySettingsScreen(
                 item {
                     ToggleRow(
                         title = "启用每日单次运行",
-                        supportingText = "今日完成首次全量运行后，后续按已选模块跳过。",
+                        supportingText = "今日首次全量运行后，跳过所选模块。",
                         checked = enabled,
                         onCheckedChange = { checked ->
                             enabled = checked
@@ -302,7 +302,7 @@ fun OnceDailySettingsScreen(
                 item {
                     ToggleRow(
                         title = "定时自动全量运行",
-                        supportingText = "命中下方时段时，临时放开单次运行限制。",
+                        supportingText = "在指定时段运行全部模块。",
                         checked = automaticFullRun,
                         onCheckedChange = { automaticFullRun = it },
                         enabled = enabled,

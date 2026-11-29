@@ -63,7 +63,7 @@ class GoldenBeanTreasure : ModelTask() {
                 null,
             )
                 .withDesc(
-                    "0 不自动换豆；正数为当天换豆的肥料额度；-1 按服务端可兑换额度处理。余额、资格、最低兑换量或每日额度不足时，本轮不换豆。",
+                    "0 关闭；正数为每日可消耗的肥料额度；-1 使用全部可兑换额度。",
                 )
                 .also { goldenBeanManureExchangeDailyReserveAmount = it },
         )

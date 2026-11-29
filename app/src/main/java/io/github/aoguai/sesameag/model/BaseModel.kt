@@ -94,7 +94,7 @@ class BaseModel : Model() {
          */
         val stayAwake: BooleanModelField =
             BooleanModelField("stayAwake", "保持唤醒", false).withDesc(
-                "为主任务和程序计时的执行窗口申请 CPU 唤醒锁，不控制屏幕常亮；关闭后，持久子任务和定时广播仍保留必要短锁。",
+                "任务执行时保持 CPU 唤醒，不保持屏幕常亮。",
             )
 
         /**
@@ -102,7 +102,7 @@ class BaseModel : Model() {
          */
         val manualTriggerAutoSchedule: BooleanModelField =
             BooleanModelField("manualTriggerAutoSchedule", "手动触发目标应用运行", false).withDesc(
-                "开启后，手动回到目标应用时会额外补触发一次任务执行；关闭时只响应定时、广播等自动触发。",
+                "手动返回目标应用时触发一次任务。",
             ) // 一般人不开这个
 
         /**
@@ -110,7 +110,7 @@ class BaseModel : Model() {
          */
         val checkInterval: MultiplyIntegerModelField =
             MultiplyIntegerModelField("checkInterval", "执行间隔(分钟)", 50, 1, 12 * 60, 60000).withDesc(
-                "自动轮询的基础间隔，单位分钟；开启定时执行后也会以此作为相邻调度窗口的基础跨度。",
+                "自动任务的基础执行间隔。",
             ) // 此处调整至30分钟执行一次，可能会比平常耗电一点。。
 
         /**
@@ -140,7 +140,7 @@ class BaseModel : Model() {
          */
         val taskMaxConcurrency: IntegerModelField =
             IntegerModelField("taskMaxConcurrency", "任务并发数", 2, 1, 3).withDesc(
-                "控制全局最多同时运行的模块数；空闲槽位可提前执行独立模块；默认 2，调高会增加请求频率和风控概率。",
+                "最多同时运行的模块数；调高会增加请求频率和风控概率。",
             )
 
         // 仅这些独立模块允许默认同批随机和跨批补位；全模块手动排序不扩大此并发许可。
@@ -177,7 +177,7 @@ class BaseModel : Model() {
          */
         val taskTimeout: MultiplyIntegerModelField =
             MultiplyIntegerModelField("taskTimeout", "连续无活动超时(分钟)", 10, 1, 24 * 60, 60000).withDesc(
-                "所有模块均不限制单轮总时长。连续无执行活动达到设定时间时停止该模块；RPC 返回和任务流收尾会重新计时，已登记的等待时间不计入停滞。",
+                "模块连续无活动达到该时长后停止；已登记的等待时间不计入。",
             )
 
         /**
@@ -211,8 +211,7 @@ class BaseModel : Model() {
                 "允许系统调度前台拉起目标应用",
                 false,
             ).withDesc(
-                "开启后，轮询任务、定时唤醒、预唤醒、森林蹲点和庄园/新村/运动持久子任务可通过系统调度主动前台拉起目标应用。" +
-                    "关闭后将不再主动拉起，但强时效任务只在目标进程存活时准点，或需手动打开目标应用后恢复。",
+                "允许定时任务主动打开目标应用。关闭后，目标应用退出时需手动打开才能恢复任务。",
             )
 
         /**
@@ -246,14 +245,14 @@ class BaseModel : Model() {
                 "辅助等待模式",
                 TimedTaskModel.Companion.SYSTEM,
                 TimedTaskModel.Companion.nickNames,
-            ).withDesc("仅控制辅助等待：系统计时使用普通协程等待；程序计时在开启保持唤醒后为执行窗口申请短锁。轮询、定时唤醒和持久子任务不随此选项切换调度方式。")
+            ).withDesc("系统计时使用普通等待；程序计时可配合“保持唤醒”使用。")
 
         /**
          * 超时是否重启
          */
         val timeoutRestart: BooleanModelField =
             BooleanModelField("timeoutRestart", "超时重启", false).withDesc(
-                "RPC 或关键流程超时后，是否尝试重新拉起目标应用并恢复执行链路。",
+                "RPC 或关键流程超时后，尝试重启目标应用并恢复任务。",
             )
 
         /**
@@ -329,7 +328,7 @@ class BaseModel : Model() {
          */
         val recordLog: BooleanModelField =
             BooleanModelField("recordLog", "总览 | 记录 record 日志", false).withDesc(
-                "记录聚合后的总览日志与执行摘要，用于查看调度流程、配置状态和全局生命周期；关闭可减少日志体积。",
+                "记录任务调度和执行摘要。",
             )
 
         /**
@@ -337,16 +336,14 @@ class BaseModel : Model() {
          */
         val runtimeLog: BooleanModelField =
             BooleanModelField("runtimeLog", "记录 runtime 日志", false).withDesc(
-                "记录底层桥接、缓存命中、合流与内部诊断日志；默认建议关闭，仅排障时开启。",
+                "记录内部诊断日志，建议排障时开启。",
             )
 
         /**
          * 是否显示气泡提示
          */
         val showToast: BooleanModelField =
-            BooleanModelField("showToast", "气泡提示", false).withDesc(
-                "控制模块弹出的普通气泡提示开关。关闭后不再显示常规提示气泡。",
-            )
+            BooleanModelField("showToast", "气泡提示", false)
 
         val toastPerfix: StringModelField =
             StringModelField("toastPerfix", "气泡前缀", "").withDesc(
@@ -366,7 +363,7 @@ class BaseModel : Model() {
          */
         val languageSimplifiedChinese: BooleanModelField =
             BooleanModelField("languageSimplifiedChinese", "只显示中文并设置时区", false).withDesc(
-                "启动时优先设置简体中文与对应时区，减少页面文案差异导致的识别偏差。",
+                "启动时设置简体中文与对应时区。",
             )
 
         /**
@@ -384,7 +381,7 @@ class BaseModel : Model() {
 
         val sendHookDataUrl: StringModelField =
             StringModelField("sendHookDataUrl", "Hook数据转发地址", "http://127.0.0.1:9527/hook").withDesc(
-                "Host RPC 抓包数据转发目标地址，仅在抓包总开关开启且启用数据转发时使用。",
+                "接收抓包数据的调试地址。",
             )
 
         /**
@@ -396,7 +393,7 @@ class BaseModel : Model() {
          */
         val customRpcScheduleEnable: BooleanModelField =
             BooleanModelField("customRpcScheduleEnable", "自定义RPC | 配置文件定时执行(慎用)", false).withDesc(
-                "按 rpcRequest.json 中的定时配置执行自定义 RPC 调试项，适合研究接口，开启前先确认配置内容。",
+                "按“RPC 调试”中的定时配置执行，请先确认请求内容。",
             )
 
         /**

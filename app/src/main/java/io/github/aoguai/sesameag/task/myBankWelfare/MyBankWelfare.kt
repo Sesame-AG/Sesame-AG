@@ -104,10 +104,10 @@ class MyBankWelfare : ModelTask() {
     override fun getFields(): ModelFields {
         val modelFields = ModelFields()
         modelFields.addField(BooleanModelField("myBankWelfareTask", "${FIELD_PREFIX}任务", false).withDesc(
-            "执行网商银行福利金任务中心的报名与发奖闭环，并在任务后回查服务端状态。"
+            "完成网商银行福利金任务并领取奖励。"
         ).also { myBankWelfareTask = it })
         modelFields.addField(BooleanModelField("myBankWelfareSign", "${FIELD_PREFIX}签到", false).withDesc(
-            "执行网商银行福利金签到咨询，成功或已处理后落今日状态。"
+            "每日签到领取福利金。"
         ).also { myBankWelfareSign = it })
         modelFields.addField(BooleanModelField("myBankWelfareExchange", "${FIELD_PREFIX}兑换权益", false).withDesc(
             "按“${FIELD_PREFIX}兑换列表”处理已勾选项；纯福利金点付红包权益自动兑换。"

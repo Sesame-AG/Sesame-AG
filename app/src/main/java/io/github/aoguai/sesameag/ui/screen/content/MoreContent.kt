@@ -115,7 +115,7 @@ fun MoreContent(
         item {
             SettingsItem(
                 title = "手动任务",
-                subtitle = "按当前可执行账号发送既有任务广播",
+                subtitle = "为当前可执行账号运行任务",
                 icon = Icons.Outlined.RocketLaunch,
                 onClick = onOpenManualTasks,
             )
@@ -123,7 +123,7 @@ fun MoreContent(
         item {
             SettingsItem(
                 title = "RPC 调试",
-                subtitle = "编辑 rpcRequest.json 并查看执行结果",
+                subtitle = "管理自定义 RPC 并查看执行结果",
                 icon = Icons.Outlined.BugReport,
                 onClick = onOpenRpcDebug,
             )
@@ -139,7 +139,7 @@ fun MoreContent(
         item {
             SettingsItem(
                 title = "每日单次运行设置",
-                subtitle = "管理已有的单次运行跳过列表",
+                subtitle = "选择每日仅运行一次的模块",
                 icon = Icons.Outlined.Schedule,
                 onClick = { openForAccount(AccountTarget.ONCE_DAILY) },
             )

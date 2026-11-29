@@ -1111,7 +1111,7 @@ class AntSesameCredit : ModelTask() {
             }
             if (taskSummaries.isNotEmpty()) {
                 Log.sesame(
-                    "成长锦囊新任务中心[暂未接入自动执行流程，保留后续抓包复核]#" +
+                    "成长锦囊新任务中心[需手动完成]#" +
                         "${taskSummaries.size}项: ${taskSummaries.joinToString("；")}",
                 )
             }
@@ -3331,7 +3331,7 @@ class AntSesameCredit : ModelTask() {
                 ensureSesamePushModelSnapshotsLoaded()
                 // 1. 执行首页和赚净化值列表任务，统一走 send -> refresh -> receive 闭环
                 if (hasFlagToday(StatusFlags.FLAG_SESAME_ZHIMA_TREE_TASK_HANDLED_TODAY)) {
-                    Log.sesame("芝麻树🌳[今日任务奖励已处理，跳过任务闭环]")
+                    Log.sesame("芝麻树🌳[今日任务奖励已处理]")
                 } else {
                     doZhimaTreeTasks()
                 }
@@ -4258,7 +4258,7 @@ class AntSesameCredit : ModelTask() {
             val snapshot = findZhimaTreePushModelDelegate(taskRef) ?: return null
             if (snapshot.completed) {
                 pendingSentTaskRefs[taskRef.key()] = taskRef
-                Log.sesame("芝麻树🌳[复用push闭环已完成] ${taskRef.title} -> recordId=${snapshot.recordId}")
+                Log.sesame("芝麻树🌳[任务已完成] ${taskRef.title} -> recordId=${snapshot.recordId}")
                 return zhimaTreePendingSendResult(item, taskRef, "delegatePushActivity")
             }
             val finishRes = AntSesameCreditRpcCall.finishSesameTask(snapshot.recordId)
@@ -4274,7 +4274,7 @@ class AntSesameCredit : ModelTask() {
             if (ResChecker.checkRes(TAG, responseObj)) {
                 markSesamePushModelTaskFinished(snapshot.recordId)
                 pendingSentTaskRefs[taskRef.key()] = taskRef
-                Log.sesame("芝麻树🌳[复用push闭环] ${taskRef.title} -> recordId=${snapshot.recordId}")
+                Log.sesame("芝麻树🌳[继续处理任务] ${taskRef.title} -> recordId=${snapshot.recordId}")
                 return zhimaTreePendingSendResult(item, taskRef, "delegatePushActivity")
             }
             val code =

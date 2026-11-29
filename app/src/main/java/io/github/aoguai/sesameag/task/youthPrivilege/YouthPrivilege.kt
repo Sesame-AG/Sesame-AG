@@ -69,17 +69,17 @@ class YouthPrivilege : ModelTask() {
         ModelFields().apply {
             addField(
                 BooleanModelField("youthPrivilegeCheckIn", "青春特权 | 签到青春豆", false)
-                    .withDesc("依据服务端签到状态执行青春豆签到并回查确认。")
+                    .withDesc("自动签到领取青春豆。")
                     .also { checkIn = it },
             )
             addField(
                 BooleanModelField("youthPrivilegeForestProps", "青春特权 | 森林道具", false)
-                    .withDesc("领取青春特权中已验证闭环的双击卡、保护罩和加速器。")
+                    .withDesc("领取青春特权中的双击卡、保护罩和加速器。")
                     .also { forestProps = it },
             )
             addField(
                 BooleanModelField("youthPrivilegeTasks", "青春特权 | 青春任务", false)
-                    .withDesc("按服务端下发状态完成青春特权任务并在每步后回查。")
+                    .withDesc("自动完成青春特权任务。")
                     .also { youthTasks = it },
             )
             addField(

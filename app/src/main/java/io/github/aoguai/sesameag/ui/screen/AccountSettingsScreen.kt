@@ -668,7 +668,7 @@ private fun ModelList(
                     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(Icons.Outlined.ErrorOutline, contentDescription = null)
                         Text(
-                            "发现 ${state.unsupportedFields.size} 个缺少编辑器的字段，修复前无法保存。",
+                            "${state.unsupportedFields.size} 个字段无法编辑，暂时无法保存。",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -839,7 +839,7 @@ private fun FieldEditor(
                         onClick = onClearAudit,
                         enabled = !auditClearPending && audit.clearValue.isNotBlank(),
                     ) {
-                        Text(if (auditClearPending) "保存后生效" else "清理并改写为空配置")
+                        Text(if (auditClearPending) "保存后生效" else "清空失效配置")
                     }
                 }
             }
@@ -896,7 +896,7 @@ private fun FieldEditor(
                 shape = MaterialTheme.shapes.small,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("当前版本缺少编辑器", color = MaterialTheme.colorScheme.onErrorContainer)
+                    Text("暂不支持编辑", color = MaterialTheme.colorScheme.onErrorContainer)
                     Text(
                         "模块：${field.modelName}\n字段：${field.key.fieldCode}\n类型：${field.type}",
                         style = MaterialTheme.typography.bodyMedium,
@@ -1598,7 +1598,7 @@ private fun FriendRuleEditor(
                 FilterChip(
                     selected = selectionScope == item,
                     onClick = { onScopeChange(item) },
-                    label = { Text(if (item == FriendSelectionScope.ALL_FRIENDS) "全部好友" else "显式选择") },
+                    label = { Text(if (item == FriendSelectionScope.ALL_FRIENDS) "全部好友" else "指定好友") },
                 )
             }
         }
@@ -2039,7 +2039,7 @@ private fun friendSummary(value: String, type: String): String {
     val selection = spec.selection
     val included = selection.includeUserIds.size + selection.includeGroupIds.size
     val excluded = selection.excludeUserIds.size + selection.excludeGroupIds.size
-    val scope = if (selection.selectionScope == FriendSelectionScope.ALL_FRIENDS) "全部好友" else "显式 $included 项"
+    val scope = if (selection.selectionScope == FriendSelectionScope.ALL_FRIENDS) "全部好友" else "已选 $included 项"
     return if (excluded > 0) "$scope，排除 $excluded 项" else scope
 }
 
@@ -2047,7 +2047,7 @@ private fun capabilityText(selection: FriendSelectionSpec): String? {
     val filter = selection.capabilityFilter ?: return null
     val modules = filter.moduleKeys.joinToString("、")
     val states = filter.requiredStates.joinToString("、") { capabilityLabel(it) }
-    return "任务能力约束：${modules.ifBlank { "未指定模块" }}；允许状态：$states；未知状态${if (filter.includeUnknown) "保留" else "排除"}。该约束由业务字段维护。"
+    return "好友状态：${modules.ifBlank { "未指定模块" }} · $states；${if (filter.includeUnknown) "包含" else "排除"}未知状态"
 }
 
 private fun relationLabel(value: FriendRelationFilter): String = when (value) {
