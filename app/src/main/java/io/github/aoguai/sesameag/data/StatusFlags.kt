@@ -329,11 +329,7 @@ object StatusFlags {
     /** 健康岛任务中心：按 taskId 确认已完成 */
     const val FLAG_NEVERLAND_TASK_DONE_PREFIX = "AntSports::neverlandTaskDone::"
 
-    /** 走路挑战赛线上赛报名：今日报名不可继续，停止重复报名 */
-    const val FLAG_ANTSPORTS_WALK_CHALLENGE_SIGNUP_BLOCKED_TODAY =
-        "AntSports::walkChallengeSignupBlockedToday"
-
-    /** 走路挑战赛线上赛：今日已提交一次运动记录 */
+    /** 走路挑战赛线上赛：今日运动进展已确认 */
     const val FLAG_ANTSPORTS_WALK_CHALLENGE_PROGRESS_DONE =
         "AntSports::walkChallengeProgressDoneToday"
 
