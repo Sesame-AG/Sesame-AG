@@ -249,6 +249,13 @@ object GameCenterPlayRpcCall {
     fun nonDurationAction(task: JSONObject, appId: String): Pair<String, Int>? {
         if (task.optString("appId").let { it.isNotBlank() && it != appId } ||
             task.optString("taskType") == "GAME_PAY") return null
+        if (appId == "2021005109675436" &&
+            listOf(task.optString("bizKey"), task.optString("taskType"), task.optString("taskId"))
+                .contains("AI_KITCHEN_GAME_MSQYJ")) {
+            // 厨房合成30次对应三次每10次合成事件；所属任务回查可提前结束。
+            return "iapmsqyj_game_hecheng_every_10" to
+                if (task.optString("taskStatus") in setOf("FINISHED", "RECEIVED")) 0 else 3
+        }
         val taskId = task.optString("taskId")
         val countedId = taskId.contains("__")
         val parts = taskId.split(if (countedId) "__" else "#")

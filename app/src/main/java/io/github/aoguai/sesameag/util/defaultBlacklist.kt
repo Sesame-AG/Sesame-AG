@@ -21,31 +21,8 @@ private val sesameCreditDefaultBlacklist =
         "zml_zfbhs_zhuanhua_erfang", // 旧衣回收任务的 pushActivity 被 promiseActivityExtCheck 明确拒绝
         "zml_tbbbnc_shifei_sanfang", // pushActivity 返回 ILLEGAL_ARGUMENT，需真实淘宝行为
         "zmxy_zml_wannengxiaozujian", // pushActivity 返回 ILLEGAL_ARGUMENT，需真实桌面组件行为
-        "zml_tbqd_qiandao_sanfang", // 需要淘宝签到结果
-        "zml_xiangjiangshikaipao_renwu", // 需要游戏内任务事件
         "zml_longjizhicheng_renwu", // pushActivity 返回 promiseActivityExtCheck 非法，需游戏内任务事件
         "zml_zcylt_chongzhi", // 需要真实充值
-        "zml_baoweixiangrikui_renwu", // 需要游戏内任务事件
-        "zml_jihewangguo_renwu", // 需要游戏内任务事件
-        "zml_xundaodaqian_renwu", // 砍伐30次的游戏事件，pushActivity返回ILLEGAL_ARGUMENT
-        "zm_WckGYybV_kUm3oyT1", // 砍伐20次的游戏事件，pushActivity返回ILLEGAL_ARGUMENT
-        "AP16358996", // EVENT_TRIGGER：几何王国通过3关，直接send返回20020012
-        "AP17359071", // EVENT_TRIGGER：灵画师消耗30包子，直接send返回20020012
-        "AP12359059", // 去玩疯狂水世界
-        "AP19359169", // 去玩三国冰河时代
-        "AP13358931", // 去玩寻道大千
-        "AP11371919", // 去玩这关我很行
-        "AP11358913", // 去玩保卫向日葵
-        "AP14359058", // 去玩青云诀之伏魔
-        "AP13358969", // 去玩烈焰觉醒
-        "AP12371914", // 去玩打个螺丝
-        "AP16358982", // 去玩时光杂货店
-        "AP15358968", // 去玩斗破苍穹
-        "AP10359017", // 去玩龙迹之城
-        "AP11359168", // 去玩向僵尸开炮
-        "zm_u5bepGDb_lD8AKQYM", // 去玩梦幻消除战
-        "zm_MGkWswjl_MtLkfw6H", // 去玩保卫向日葵
-        "zm_0r58uRFu_6FBDmbZC", // 去玩向往的生活
     )
 
 private val sesameAlchemyDefaultBlacklist =
@@ -55,9 +32,7 @@ private val sesameAlchemyDefaultBlacklist =
         "hjwf_eduka_renwu",
         "alchemy_check_in_subscribe_task", // joinActivity 返回 PROMISE_TEMPLATE_NOT_EXIST
         "zm_1Dufr06Z_C902HUcd", // 生活记录 pushActivity 明确拒绝，taskFeedback 后任务仍未完成
-        "hjwf_xiangjiangshikaipao_renwu", // 游戏事件不能由pushActivity完成，返回ILLEGAL_ARGUMENT
         "hjwf_zcylt_chongzhi", // 真实充值不能由pushActivity完成，返回ILLEGAL_ARGUMENT
-        "hjwf_langmancanting_renwu", // 完成3个订单的游戏事件，pushActivity返回ILLEGAL_ARGUMENT
         "玩游戏赢最高8888元红包", // 动态taskId每期变化，需游戏内事件，ILLEGAL_ARGUMENT promiseActivityExtCheck
     )
 
@@ -65,23 +40,25 @@ private val orchardDefaultBlacklist =
     setOf(
         // 芭芭农场
         "ZHUFANG3IN1", // 添加农场小组件并访问
-        "70000|逛好物最高得1500肥料", // XLight广告流量风控，缺少稳定自动闭环
         "12173", // 买好货
         "104283", // “抢”农货得120000肥料，需要真实下单
         "TOUTIAO|逛一逛今日头条", // 精确匹配旧今日头条任务，避免误伤趣头条任务
         "ORCHARD_NORMAL_JIUYIHUISHOU_VISIT", // 旧衣服回收
         "ORCHARD_NORMAL_SHOUJISHUMAHUISHOU", // 数码回收
-        "ORCHARD_NORMAL_TAB3_ZHIFA", // 看视频领肥料
         "ORCHARD_NORMAL_AQ_XIAZAI", // 下载蚂蚁阿福看健康攻略
         "ncflzhrw51", // 去游戏中心抢金条：不支持rpc调用
-        "babafarm_cjmk_xdujdd15", // 去游戏中心玩游戏：不支持rpc调用
         "ANTFARM_ORCHARD_NORMAL_YITAO", // 逛一逛一淘
-        "ORCHARD_NCLY_ZH_MSQYJ_V3", // 美食趣味记依赖真实游戏事件
-        "ORCHARD_NCLY_ZH_DDPLY_V3", // 对对碰乐园依赖真实游戏事件
         "ORCHARD_NCLY_ZH_JHWG_V3",
         "ORCHARD_NORMAL_NCLY_SJWY",
         "ORCHARD_NCLY_ZH_WGDS",
         "ORCHARD_NCLY_ZH_SC33T_fb",
+        "ORCHARD_NCLY_ZH_BWXRK_V3", // 主线通关任务，finishTask 明确返回 400000040
+        "ORCHARD_NCLY_ZH_TMXZ", // 副本任务，finishTask 明确返回 400000040
+        "ORCHARD_NCLY_ZH_XWDSH_fb", // 合成任务，finishTask 明确返回 400000040
+        "ORCHARD_NCLY_ZH_KGZJ_fb", // 合成任务，finishTask 明确返回 400000040
+        "ORCHARD_NORMAL_KUAISHOU_MAX", // 跨应用访问，当前 finishTask 返回 400000040
+        "ORCHARD_NORMAL_AQ_FANGWEN_NEW", // 阿福所属访问，当前 finishTask 返回 400000040
+        "ORCHARD_NORMAL_JIEBEI_CGCKJBED", // 借呗所属业务，当前 finishTask 返回 400000040
         "ORCHARD_NCLY_CHARGE1_LMCT",
         "ORCHARD_NCLY_GAME_CHARGE0|任意充值得100000肥", // finishTask 返回 400000040，不支持rpc调用
         "CHOUCHOULE_GAME_WDHYSJ_CHARGE", // 需真实充值，finishDrawTask 返回 400000040
@@ -93,14 +70,11 @@ private val orchardDefaultBlacklist =
         "ORCHARD_TEAM_SPREAD_PERSON", // 合种/帮帮种多人施肥
         "ORCHARD_HELP_TEAM_MEMBER_COUNT", // 帮帮种组队
         "NTFARM_ORCHARD_NORMAL_FQHB_NEW1", // 去天猫攒福气兑红包
-        "龙迹之城击杀10只怪物",
-        "寻道大千砍树20次",
         "点击立得，最高3500肥",
         "分享给好友",
         "合种/帮帮种多人施肥",
         "帮帮种组队",
         "去天猫攒福气兑红包",
-        "去游戏中心抢金条",
     )
 
 private val goldenBeanDefaultBlacklist =
@@ -148,14 +122,13 @@ private val oceanDefaultBlacklist =
     setOf(
         "BWXRK_QDRW_HAIYANG",
         "AIFISH_ZHUANHUA_MHXCZ", // aiFishFinishTask 返回 400000040，当前任务类型不支持
-        "SYH_DCHY_zhuanhua202609", // 限时任务：完成任意游戏任务，finishTask 返回 400000040 不支持rpc调用
+        "FKSSJ_QDRW_AIFISH", // 游戏签到所属动作未接通，aiFishFinishTask 返回 400000040
     )
 
 private val forestDefaultBlacklist =
     setOf(
         // 蚂蚁森林
-        "GAME_DONE_SGBHSD_new", // 常规招募3次，不能由点击、时长或通用完成代替
-        "ANTFOREST_2021004173661702_ST_XR", // 同一招募条件的活力奖励，通用finish明确返回不支持rpc调用
+        "ANTFOREST_2021004173661702_ST_XR", // 常规招募3次，finishTaskopengreen 返回 400000040
         "ENERGY_XUANJIAO_huanbaobei环保杯",
         "ENERGY_XUANJIAO_zhiyinshui直饮水",
         "ENERGY_XUANJIAO_dianzibaodan电子保单",
@@ -211,34 +184,22 @@ private val forestDefaultBlacklist =
         "LSHS_huisho20_202508", // 完成旧衣回收得能量
         "YUSHU_202511", // 单种榆树，年年有榆
         "KTKZ_YS202511", // 一起组团种榆树
-        "CNXDY_TASK_QUDONG", // 玩下蛋鸭击败20只怪：不支持rpc调用
         "FOREST_NORMAL_DRAW_YYDWLXQ_ZH", // finishTaskopengreen 返回 400000040
         "FOREST_ACTIVITY_DRAW_ZHXF_ZHWUFU", // finishTaskopengreen 返回 400000040
         "FOREST_ACTIVITY_DRAW_ZCYLT_ZHWUFU",
-        "ANTFOREST_2060170000359285_XR", // 一步两步动作任务：厂商登录返回10005（签名校验失败）
         "FOREST_NORMAL_DRAW_SHARE", // 森林抽抽乐分享任务
         "FOREST_ACTIVITY_DRAW_SHARE", // 森林抽抽乐活动分享任务
         "MHXCZ_RYCZ_HDCCL|玩梦幻消除战充值任意金额", // 森林抽抽乐充值任务，缺少稳定完成RPC闭环
         "RYCZ", // 森林抽抽乐充值类任务前缀，缺少稳定完成RPC闭环
         "SYH_51HLZ_zhuanhua202604", // 【抢金条】完成游戏任务：不支持rpc调用
-        "FKSSJ_QDRW_HUOLI", // 水世界捡海面物资1次：不支持rpc调用
-        "FKSSJ_LJRW_HUOLI", // 水世界捡海面物资5次：不支持rpc调用
-        "FKSSJ_LJRWtanxian_HUOLI|玩水世界探险船闯5关", // 不支持rpc调用，缺少稳定完成RPC闭环
-        "FKSSJ_LJRWdiaoyu_HUOLI", // 水世界手动钓鱼成功10次：不支持rpc调用
-        "MHXCZ_TASK_QUDONG|梦幻消除战做1个订单", // 不支持rpc调用，缺少稳定完成RPC闭环
-        "XJSKP_TASK_QUDONG|玩向僵尸开炮通关1次", // 400000040 不支持rpc调用，缺少稳定完成RPC闭环
         "GYG_AQapp_202511|去蚂蚁阿福揭秘真相", // 不支持rpc调用，缺少稳定完成RPC闭环
-        "BWXRK_TASK_QUDONG|保卫向日葵通过1关", // 不支持rpc调用，缺少稳定完成RPC闭环
         "GYG_TAOBAOzhibo_202606|去淘宝花花乐领红包", // 不支持rpc调用，缺少稳定完成RPC闭环
-        "FOREST_ACTIVITY_DRAW_SQYT_1|去神奇鱼塘投喂动物", // 已观察到页面访问后完成，当前适配器尚未接入该访问链
-        "去神奇鱼塘投喂动物", // 对应同一访问任务，接入后与任务条目一并移除
         "开宝箱", // 森林抽抽乐宝箱类任务不在本流程处理
         "抢金条", // 森林抽抽乐游戏类任务暂无稳定RPC闭环
         "去会员抢演唱会门票", // 活动已完结
         "FOREST_PLAYGROUND_RECHARGE", // 森林乐园充值类任务，缺少稳定完成闭环
         "FOREST_PLAYGROUND_GAME_PASS", // 森林乐园通关类任务，缺少稳定完成闭环
         "充值任意金额",
-        "通过5关",
     )
 
 private val forestPatrolDefaultBlacklist =
@@ -249,20 +210,10 @@ private val forestPatrolDefaultBlacklist =
 private val stallDefaultBlacklist =
     setOf(
         // 蚂蚁新村
-        "玩生存33天电台招募10次", // 新村小游戏任务，缺少稳定完成RPC闭环
-        "玩保卫向日葵通关1次", // 新村小游戏任务，缺少稳定完成RPC闭环
-        "【限时】去玩超级解压馆", // 新村小游戏任务，缺少稳定完成RPC闭环
-        "去玩解压小游戏", // 新村小游戏任务，缺少稳定完成RPC闭环
         "ANTSTALL_NORMAL_DAILY_DONATE_COUNT|助力就业岗位",
         "ANTSTALL_TASK_xcjmjyjuankuan2026|帮乡村姐妹家乡就业",
         "ANTSTALL_TASK_kuaishouhuanduan|去快手逛一逛",
-        "ANTSTALL_TASK_taojinbihuanduan|进入淘宝芭芭农场领免费水果", // 已观察到唤端访问后完成，当前适配器尚未接入该访问链
-        "ANTSTALL_ELEME_VISIT|去饿了么果园逛一逛", // 外跳任务，需真实到饿了么果园页面浏览上报，无自动闭环（generateToken后服务端不翻转状态）
         "ANTSTALL_P2P_DAILY_SHARER|邀请好友助力",
-        "ANTSTALL_TASK_XCXYX_langmancanting", // 需要完成游戏订单，普通finishTask返回400000040
-        "ANTSTALL_TASK_XCXYX_qingyunjue", // 需要游戏内闯关事件，普通finishTask返回400000040
-        "ANTSTALL_TASK_XCXYX_sijiwuyu", // 需要游戏内合成事件，普通finishTask返回400000040
-        "ANTSTALL_TASK_XCXYX_yibuliangbu", // 需要游戏内通关事件，普通finishTask返回400000040
     )
 
 private val yuebaoDefaultBlacklist =
@@ -283,8 +234,6 @@ private val greenFinanceDefaultBlacklist = emptySet<String>()
 
 private val dodoDefaultBlacklist =
     setOf(
-        "SGBHSD_QDRW", // 三国冰河时代类任务前缀，缺少稳定完成闭环
-        "GAME_CSGZJX_202502", // 2026-08-17 外部游戏任务无稳定完成/领奖RPC闭环
         "widget_202604|惊喜任务：添加森林组件", // 缺少稳定完成RPC闭环
     )
 
@@ -296,54 +245,26 @@ private val memberDefaultBlacklist =
         "逛一逛淘宝芭芭农场",
         "逛百度天天领现金",
         "逛一逛快手",
-        "玩向往的生活合成30次",
-        "玩保卫向日葵通过1关",
-        "玩无名之辈消耗20个包子",
         "逛淘宝特价版",
-        "玩会员爱解压通过2关",
         "逛一逛一淘APP",
-        "玩造化仙府升级建筑3次",
-        "玩龙迹之城升级10次英雄",
-        "玩斗罗大陆零击败40只怪物",
         "逛百度极速版领钱",
         "邀请好友签到领积分",
-        "玩梦幻消除战完成5个订单",
         "每天逛逛蚂蚁阿福",
         "1分钱起囤奶茶咖啡",
-        "玩最强斗王通过3关主线关卡",
-        "玩三国冰河时代超历史1w战力",
         "逛一逛大众点评",
         "逛一逛淘金币频道",
         "逛美团刷视频领现金",
         "逛一逛抖音极速版",
-        "玩向西冲冲冲升5级",
         "SYH_RTB_SHOW_TASK_INDEX_2|去签名设计", // 304/TASK_NOT_FINISHED
-        "SYH_RTB_SHOW_TASK_INDEX_3|玩游戏通过1次游戏", // 001，系统异常
-        "AP15353904|玩猪了个猪",
-        "2060170000365575#ddxbt_game_pass_every_1#5|玩点点消不停",
-        "2021003184609526#pplwg_game_pass_level_every_1#5|玩泡泡龙王国",
         "JYMJFTE_TASK", // 商家真实业务/外跳任务
         "TJZMZJ_TASK",
-        "zzsjxyx|玩主宰世界|通过8关主线关卡",
-        "yzsc|玩约战沙城|完成5个日常活动",
-        "ljzc|玩龙迹之城|击杀6次挑战boss",
-        "sjwy|玩四季物语|完成15个订单",
-        "zlgz2060170000375112|玩猪了个猪|通过8关",
-        "zcylt|玩这城有良田|举办4次庙会",
-        "hlxxx|玩欢乐消消消|完成6个夜市任务",
         "营业执照",
-        "2021005176645204#jyelsfk_game_pass_every_1#5",
         "2021003194690149#hlxxx_game_yeshi_3#2",
         "2021003183618061#wpjz_game_pass_every_1#5",
         "2021004163612073#tssl_game_shenlong_every_1#1",
         "2060170000365084#kxxxl_game_pass_every_1#25",
         "2060170000380982#mhxcz_game_zhuangxiu_every_1#8",
         "2021005124694002#xgtsjrwj_game_denghuo_task_1#1",
-        "2021003193629997#cyddmx_game_pass_level_1#6",
-        "2060170000216502#gkyyn_game_pass_every_1#5", // 需要游戏内通关事件
-        "2060170000363633#wbgwy_game_pass_every_1#2", // 需要游戏内通关事件
-        "2021006135621066#qyxx_game_zhuxian_every_1#10", // 需要游戏内主线事件
-        "2021004144418207#yqsl_game_pass_every_1#3", // 需要游戏内通关事件
     )
 
 private val insuredDefaultBlacklist =
@@ -369,7 +290,6 @@ private val sportsDefaultBlacklist =
         "AP11258305", // 医疗健康添加首页任务
         "STEP_STETLEMENT_TASK", // 步数满1000
         "DURATION_STETLEMENT_TASK", // 锻炼30分钟
-        "玩游戏",
         // 签名/设计类广告任务：finishAdTask 返回 304/TASK_NOT_FINISHED
         "AP17300472",
         "AP14300572",
@@ -391,7 +311,6 @@ private val myBankWelfareDefaultBlacklist =
         "AP18353629", // 办理全国大流量卡：需真实办理业务
         "AP12333795", // 完成1笔借呗支用：需真实借款支用行为
         "AP18374962", // 领取网商贷备用金：事件规则明确拒绝通用send（10000005）
-        "AP12350308", // 生存33天解锁3次地图迷雾
         "AP19360653",
         "AP17360654", // 免费查询ETC办理资格
     )

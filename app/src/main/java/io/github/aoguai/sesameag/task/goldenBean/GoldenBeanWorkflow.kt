@@ -494,7 +494,8 @@ private class GoldenBeanTaskFlowAdapter(
                     nextQuerySyncTypes = TASK_STATUS_SYNC_TYPES
                     return runBlocking {
                         NonDurationGameTask.advance(
-                            requireNotNull(decision.mappedTask), item.raw, channel = GOLDEN_BEAN_GAME_CHANNEL,
+                            requireNotNull(decision.mappedTask), item.raw,
+                            channel = if (entry == GoldenBeanRpcCall.ZHIMA_ENTRY) "GOLDENBEAN_ZHIMA" else GOLDEN_BEAN_GAME_CHANNEL,
                             detail = "taskId=${item.type}", logger = Log::goldenBean,
                         )
                     }

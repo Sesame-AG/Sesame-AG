@@ -3,6 +3,7 @@ package io.github.aoguai.sesameag.entity
 import io.github.aoguai.sesameag.hook.AccountSessionIdentity
 import io.github.aoguai.sesameag.hook.ExchangeSettingsRefreshContext
 import io.github.aoguai.sesameag.hook.internal.SecurityBodyHelper
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import kotlin.concurrent.Volatile
@@ -66,6 +67,17 @@ class RpcEntity @JvmOverloads constructor(
          * @throws JSONException json解析错误，需要处理
          */
         get() {
+            // 平台任务须使用页面信封；通用信封可能仅返回受理而不更新任务状态。
+            if (requestMethod == "com.alipay.gamecenteruprod.biz.rpc.platformTaskSignUp" ||
+                requestMethod == "com.alipay.gamecenteruprod.biz.rpc.platformTaskComplete"
+            ) {
+                return JSONObject()
+                    .put("__apiCallStartTime", System.currentTimeMillis())
+                    .put("__apiNativeCallId", "native_" + (100..2000).random())
+                    .put("operationType", requestMethod)
+                    .put("requestData", JSONArray(requireNotNull(requestData)))
+                    .toString()
+            }
             val jo = JSONObject()
             jo.put("__apiCallStartTime", System.currentTimeMillis())
             // [__apiNativeCallId]不传是否有影响，取值又如何获取

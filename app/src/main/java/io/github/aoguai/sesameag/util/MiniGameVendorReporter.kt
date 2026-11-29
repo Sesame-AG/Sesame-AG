@@ -202,7 +202,7 @@ object MiniGameVendorReporter {
                 "haligame" -> reportHaligame(meta, appId, action, authCode, gameSession, headers)
                 "dianwanshidai" -> reportDianwanshidai(meta, appId, action, authCode, headers)
                 "yyxxgame" -> reportYyxx(meta, appId, action, headers)
-                "nebula737" -> reportNebula(meta, action, authCode, headers)
+                "nebula737" -> reportNebula(meta, appId, action, authCode, headers)
                 "cpchxapi" -> reportCpchx(meta, appId, action, authCode, headers)
                 "hnycgames" -> reportHnyc(meta, action, authCode, headers)
                 "dianli100" -> reportDianli100(meta, appId, action, authCode, headers)
@@ -221,6 +221,11 @@ object MiniGameVendorReporter {
                 "qxygame" -> reportQxygame(meta, appId, action, authCode, headers)
                 "mihuangame" -> reportMihuangame(meta, appId, action, authCode, headers)
                 "d3games" -> reportD3games(meta, appId, action, authCode, headers)
+                "flysheeep" -> reportFlysheep(meta, appId, action, authCode, headers)
+                "ultralisk" -> reportUltralisk(meta, appId, action, authCode, headers)
+                "jingyou" -> reportJingyou(meta, appId, action, authCode, headers)
+                "askb48" -> reportAskb48(meta, appId, action, authCode, headers)
+                "xwz" -> reportXwz(meta, appId, action, authCode, headers)
                 "tuyoo" -> loginTuyoo(meta, appId, authCode, headers)
                 "yxmys" -> loginYxmys(meta, appId, authCode, headers)
                 "shryou" -> reportShryou(meta, appId, action, gameSession, headers)
@@ -347,13 +352,13 @@ object MiniGameVendorReporter {
     }
 
     /** nebula737（一步两步）：account/user/detail 登录 → behavior/report。 */
-    private fun reportNebula(meta: Meta, action: String, authCode: String, headers: Map<String, String>): Boolean {
+    private fun reportNebula(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
         val params = linkedMapOf(
             "app_id" to meta.nebulaAppId, "channel_id" to meta.channelId, "code" to authCode,
             "company_id" to meta.companyId, "data_version" to "1", "device_id" to randomHex(32),
-            "device_type" to Build.MODEL, "extend" to "", "game_version" to "1.7.15", "is_debug" to "0",
+            "device_type" to Build.MODEL, "extend" to "", "game_version" to param(appId, "gameVersion"), "is_debug" to "0",
             "network_mode" to "0", "open_id" to "", "os" to "1", "os_version" to Build.VERSION.RELEASE,
-            "passport_code" to "alipayminigame", "payment_code" to "alipayminigame", "sdk_version" to "3.4.58",
+            "passport_code" to "alipayminigame", "payment_code" to "alipayminigame", "sdk_version" to param(appId, "sdkVersion"),
             "sign_nonce" to randomHexUpper(8), "sign_type" to "md5", "sign_version" to "1.0",
             "startup_id" to randomHex(32), "timestamp" to (System.currentTimeMillis() / 1000).toString(),
             "union_id" to "", "user_id" to "0",
@@ -663,8 +668,11 @@ object MiniGameVendorReporter {
         loginHeaders["content-type"] = "application/json; charset=utf-8"
         loginHeaders["qy-appid"] = appId
         loginHeaders["qy-rid"] = UUID.randomUUID().toString()
-        val systemInfo = JSONObject().put("screenWidth", 1080).put("screenHeight", 2400)
-            .put("windowWidth", 411).put("windowHeight", 914).put("pixelRatio", 2.625)
+        val resources = requireNotNull(ApplicationHook.appContext) { "宿主上下文尚未初始化" }.resources
+        val metrics = resources.displayMetrics
+        val systemInfo = JSONObject().put("screenWidth", metrics.widthPixels).put("screenHeight", metrics.heightPixels)
+            .put("windowWidth", resources.configuration.screenWidthDp)
+            .put("windowHeight", resources.configuration.screenHeightDp).put("pixelRatio", metrics.density)
             .put("model", Build.MODEL).put("system", Build.VERSION.RELEASE).put("version", alipayVersion())
             .put("language", "zh-Hans").put("isIphoneXSeries", false)
         val launchOptions = JSONObject().put("path", "").put("query", JSONObject().put("channel", meta.channel))
@@ -927,7 +935,7 @@ object MiniGameVendorReporter {
         return Base64.encodeToString(out, Base64.NO_WRAP)
     }
 
-    /** mmhygame：login 换 openid → api/reqZfbGameEvent，登录 Cookie 随当前请求会话传递。 */
+    /** mmhygame：登录取得本次 token，以 Bearer 与请求正文签名提交动作。 */
     private fun reportMmhygame(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
         val gameName = param(appId, "gameName")
         val loginUrl = if (gameName.isEmpty()) tableUrl(appId, "login", 0, "")
@@ -941,10 +949,19 @@ object MiniGameVendorReporter {
         val loginResp = post(loginUrl, login.toString(), jsonHeaders)
         val loginData = JSONObject(loginResp)
         val openId = loginData.optJSONObject("player")?.optString("openId").orEmpty()
-        if (loginData.optString("code") != "0" || openId.isEmpty()) return false
-        val report = JSONObject().put("eventId", action).put("eventChannel", meta.channel)
+        val token = loginData.optString("token")
+        if (loginData.optString("code") != "0" || openId.isEmpty() || token.isEmpty()) return false
+        val body = JSONObject().put("eventId", action).put("eventChannel", meta.channel).toString()
+        val nonce = randomHex(8)
+        val timestamp = System.currentTimeMillis()
+        val query = "nonce=$nonce&timestamp=$timestamp"
+        val signature = MessageDigest.getInstance("MD5")
+            .digest((query + body + "35301dd88a274e269").toByteArray(StandardCharsets.UTF_8))
+        val reportHeaders = LinkedHashMap(jsonHeaders)
+        reportHeaders["Authorization"] = "Bearer $token"
+        reportHeaders["x-signature"] = Base64.encodeToString(signature, Base64.NO_WRAP)
         REQUEST.get()!!.reporting = true
-        val resp = post(submitUrl, report.toString(), jsonHeaders)
+        val resp = post("$submitUrl?$query", body, reportHeaders)
         return JSONObject(resp).optString("code") == "0" || JSONObject(resp).optBoolean("success")
     }
 
@@ -1246,6 +1263,197 @@ object MiniGameVendorReporter {
         return md5(sb.toString())
     }
 
+    private fun reportFlysheep(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json"
+        val login = JSONObject().put("appid", appId).put("token_type", 1).put("code", authCode)
+        val response = post(param(appId, "loginUrl"), login.toString(), jsonHeaders)
+        val token = findString(response, "access_token", "token")
+        val openId = findString(response, "open_id", "openId")
+        val userId = findString(response, "user_id", "userId")
+        if (token.isEmpty() || openId.isEmpty()) return false
+        val report = JSONObject().put("appid", appId).put("openid", openId).put("token", token)
+            .put("action_code", action).put("action_finish_channel", meta.channel)
+            .put("biz_no", "${openId}_${action}_${System.currentTimeMillis()}")
+        if (userId.isNotEmpty()) report.put("user_id", userId)
+        REQUEST.get()!!.reporting = true
+        return JSONObject(post(param(appId, "submitUrl"), report.toString(), jsonHeaders)).optInt("code", -1) == 200
+    }
+
+    private fun reportUltralisk(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val gameId = requireNotNull(param(appId, "gameId").toIntOrNull()) { "ultralisk 缺少已确认的 gameId" }
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json"
+        jsonHeaders["accept-encoding"] = "identity"
+        val login = JSONObject().put("token", authCode).put("channel", "h5alipay").put("gameId", gameId)
+        val response = JSONObject(post(param(appId, "loginUrl"), login.toString(), jsonHeaders))
+        val openId = response.optString("openId")
+        if (response.optInt("code", -1) != 1 || openId.isEmpty()) return false
+        val report = JSONObject().put("gameId", gameId).put("openId", openId)
+            .put("actionCode", action).put("actionFinishChannel", meta.channel)
+        REQUEST.get()!!.reporting = true
+        return JSONObject(post(param(appId, "submitUrl"), report.toString(), jsonHeaders)).optInt("code", -1) == 1
+    }
+
+    private fun reportJingyou(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val sdkAppId = param(appId, "sdkAppId")
+        val channelId = param(appId, "channelId")
+        require(sdkAppId.isNotEmpty() && channelId.isNotEmpty()) { "jingyou 缺少已确认的 SDK 应用和渠道参数" }
+        val uid = UserMap.currentUid.orEmpty()
+        require(uid.isNotEmpty()) { "jingyou 缺少当前账号" }
+        val deviceId = "1795" + md5("jingyou|$uid").take(28)
+        val signKeys = setOf("app_id", "channel_id", "aid", "ad_group", "sdk_ver", "sdk_type",
+            "client_ver", "t", "trace_id", "device_id", "os", "os_ver")
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json"
+        var openId = ""
+        var userId = ""
+        var token = ""
+        for (step in 0..2) {
+            if (step == 1 && token.isNotEmpty()) continue
+            val params = linkedMapOf(
+                "app_id" to sdkAppId, "channel_id" to channelId, "client_ver" to "7.2.5",
+                "sdk_type" to "minigame", "sdk_ver" to "1.0.1",
+                "t" to (System.currentTimeMillis() / 1000).toString(),
+                "trace_id" to (System.currentTimeMillis().toString() + UUID.randomUUID().toString().replace("-", "")),
+            )
+            if (step != 1) {
+                params.putAll(mapOf("aid" to "0", "ad_group" to "0", "device_id" to deviceId,
+                    "device_uuid" to deviceId, "os" to "android", "os_ver" to Build.VERSION.RELEASE,
+                    "model" to Build.MODEL, "brand" to Build.BRAND, "scene" to "unknown", "referrer" to "{}",
+                    "query" to JSONObject().put("channel", meta.channel).toString(), "action_finish_channel" to meta.channel))
+            }
+            val url = when (step) {
+                0 -> {
+                    params["pf_session"] = authCode
+                    "https://pt-sdk-api.jingyougz.com/api/v1/platform/login"
+                }
+                1 -> {
+                    params["open_id"] = openId
+                    params["pf_openid"] = uid
+                    "https://pt-sdk-api.jingyougz.com/univ/api/v1/users/login"
+                }
+                else -> {
+                    params["open_id"] = openId
+                    params["pf_openid"] = uid
+                    if (userId.isNotEmpty()) params["user_id"] = userId
+                    params["action_code"] = action
+                    jsonHeaders["authorization"] = "Bearer $token"
+                    REQUEST.get()!!.reporting = true
+                    param(appId, "submitUrl")
+                }
+            }
+            val signing = params.keys.filter { it in signKeys && !params[it].isNullOrEmpty() }.sorted()
+                .joinToString("&") { "$it=${params[it]}" }
+            val body = JSONObject()
+            for ((key, value) in params) {
+                if (key in setOf("t", "aid", "ad_group", "user_id")) body.put(key, value.toLong())
+                else body.put(key, value)
+            }
+            body.put("sign", md5(signing + meta.appKey))
+            val response = JSONObject(post(url, body.toString(), jsonHeaders))
+            if (response.optInt("code", -1) != 0) return false
+            if (step == 2) return true
+            val data = response.getJSONObject("data")
+            val user = data.optJSONObject("user")
+            if (step == 0) {
+                openId = user?.optString("open_id").orEmpty()
+                if (openId.isEmpty()) return false
+            }
+            user?.optLong("user_id", 0)?.takeIf { it > 0 }?.let { userId = it.toString() }
+            token = data.optString("token")
+            if (step == 1 && token.isEmpty()) return false
+        }
+        return false
+    }
+
+    private fun reportAskb48(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val gameId = param(appId, "gameId")
+        require(gameId.isNotEmpty()) { "askb48 缺少 gameId" }
+        val base = "https://sdk.askb48.com/game/pc/"
+        val login = request("GET", base + "get_ali_openid_1.php?code=" + URLEncoder.encode(authCode, "UTF-8") +
+            "&pf=zfb&gameid=" + URLEncoder.encode(gameId, "UTF-8"), "", headers)
+        val openId = findString(login, "open_id")
+        if (openId.isEmpty()) return false
+        val identity = "&gameid=" + URLEncoder.encode(gameId, "UTF-8") + "&open_id=" + URLEncoder.encode(openId, "UTF-8")
+        REQUEST.get()!!.reporting = true
+        request("GET", base + "ali_action_finish_channel.php?action_finish_channel=" +
+            URLEncoder.encode(meta.channel, "UTF-8") + identity, "", headers)
+        val response = request("GET", base + "ali_submit_1.php?app_id=$appId" + identity +
+            "&action_code=" + URLEncoder.encode(action, "UTF-8") + "&action_finish_date=" + System.currentTimeMillis() +
+            "&action_finish_channel=" + URLEncoder.encode(meta.channel, "UTF-8"), "", headers)
+        return JSONObject(response)
+            .optJSONObject("alipay_user_gamecenter_incrementgameaction_submit_response")
+            ?.optString("code") == "10000"
+    }
+
+    /** 守护世界每次上报重新登录；不另存厂商会话或调用序号。 */
+    private fun reportXwz(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val sdkVersion = param(appId, "sdkVersion")
+        require(sdkVersion.isNotBlank()) { "xwz 缺少已确认的 SDK 版本" }
+        val base = "https://shsj.wanzhushipin.cn/xiaoddd_zfb/"
+        val launch = Base64.encodeToString("{\"query\":{},\"referrerInfo\":{}}".toByteArray(StandardCharsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val formHeaders = LinkedHashMap(headers)
+        formHeaders["content-type"] = "application/x-www-form-urlencoded"
+        val loginKey = System.currentTimeMillis().toString() + randomHex(16)
+        var openId = ""
+        var uid = 0L
+        for (step in 1..3) {
+            val version = if (step == 1) "1.0.2" else sdkVersion
+            val random = randomHex(8)
+            val params = linkedMapOf(
+                "from_pfm" to "Android", "ver" to "1232", "platform" to "301", "from_mobile" to "1", "ios" to "0",
+                "save_call_id" to step.toString(), "sdkver" to "129", "keycpruse" to version, "call_id_num" to step.toString(),
+                "tick" to (System.currentTimeMillis() / 1000).toString(),
+                "tick_one_key" to "${System.currentTimeMillis()}__${1 + RANDOM.nextInt(10000000)}", "f_c" to random,
+                "login_key" to if (step == 1) "" else loginKey,
+            )
+            val path = when (step) {
+                1 -> {
+                    params.putAll(mapOf("selser" to "0", "launch" to launch, "code" to authCode))
+                    "$version/alipay/AlipayAccount"
+                }
+                2 -> {
+                    params.putAll(mapOf("openid" to openId, "version" to "1232", "sid" to "-1", "scene" to "0", "launch" to launch))
+                    "$version/xiaoddd/Login"
+                }
+                else -> {
+                    params.putAll(mapOf("uid" to uid.toString(), "callname" to "AlipayIncrementSubmit",
+                        "user_id" to openId, "action_code" to action, "channel" to meta.channel))
+                    REQUEST.get()!!.reporting = true
+                    "$version/alipay/AliCall"
+                }
+            }
+            val body = params.keys.sorted().joinToString("&", postfix = "&") { "$it=${params[it]}" }
+            val secret = if (step == 1) "5h3DAKBgNVBAoMA3huMREwDwYDVQQIDAhaf" else "hh44aZm5vRC8gcbF78qcHxdQbzxSW/CFj0e"
+            val response = JSONObject(post(base + path, body + "key=" + md5(body + "key=" + secret + random), formHeaders))
+            val decoded = if (step == 2 && response.has("_val_")) {
+                val value = response.getString("_val_")
+                val swapped = StringBuilder()
+                var index = 0
+                while (index < value.length - 11) {
+                    swapped.append(value, index + 6, index + 11).append(value, index, index + 6)
+                    index += 11
+                }
+                swapped.append(value.substring(index))
+                JSONObject(String(Base64.decode(swapped.toString().replace('-', '+').replace('_', '/'), Base64.DEFAULT), StandardCharsets.UTF_8))
+            } else response
+            if (decoded.optInt("code", -1) != 0) return false
+            when (step) {
+                1 -> {
+                    openId = decoded.optString("openid")
+                    if (openId.isEmpty()) return false
+                }
+                2 -> {
+                    uid = decoded.optLong("uid", 0)
+                    if (uid == 0L) return false
+                }
+            }
+        }
+        return true
+    }
+
     private fun reportShryou(meta: Meta, appId: String, action: String, session: GameSession.Snapshot?, headers: Map<String, String>): Boolean {
         val uid = session?.credentials?.get("uid").orEmpty()
         if (uid.isEmpty()) throw IllegalStateException("请进入${meta.name}完成一次动作，以取得当前账号的游戏会话")
@@ -1315,15 +1523,15 @@ object MiniGameVendorReporter {
         return post(url, sb.toString(), formHeaders)
     }
 
-    /** 按 key 排序后逐个 urlencode(key)=urlencode(value) 用 & 连接，供 nebula737 签名。 */
+    /** nebula737 对排序拼接后的整串编码，分隔符也必须参与编码。 */
     private fun encodedSorted(params: Map<String, String>): String {
         val sb = StringBuilder()
         for (key in params.keys.sorted()) {
             if (sb.isNotEmpty()) sb.append('&')
-            sb.append(URLEncoder.encode(key, "UTF-8").replace("+", "%20")).append('=')
-                .append(URLEncoder.encode(params[key], "UTF-8").replace("+", "%20"))
+            sb.append(key).append('=').append(params.getValue(key))
         }
-        return sb.toString()
+        return URLEncoder.encode(sb.toString(), "UTF-8")
+            .replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
     }
 
     private fun md5(text: String): String = hex(MessageDigest.getInstance("MD5").digest(text.toByteArray(StandardCharsets.UTF_8)))
