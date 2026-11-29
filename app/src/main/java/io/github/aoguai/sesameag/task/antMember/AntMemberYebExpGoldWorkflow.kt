@@ -95,6 +95,9 @@ internal fun AntMember.handleYebExpGoldTasks() {
     try {
         val indexResult = TaskFlowEngine(YebExpGoldTaskFlowAdapter(this, useIndex = true), roundSleepMs = 425L).run()
         if (indexResult.interrupted || ApplicationHookConstants.isOffline()) return
+        val manualTaskTitles = LinkedHashSet<String>()
+        var handledTask = trySignInYebExpGold(manualTaskTitles) || indexResult.progressChanged
+        if (ApplicationHookConstants.isOffline()) return
         var queryResponse = JSONObject(AntMemberYebExpGoldRpcCall.queryYebExpGoldMain())
         if (!isYebExpGoldSuccess(queryResponse)) {
             Log.error("AntMemberYebExpGold", "任务查询失败 rpc=com.alipay.yebscenebff.needle.yebExpGold.queryMain raw=$queryResponse")
@@ -104,9 +107,6 @@ internal fun AntMember.handleYebExpGoldTasks() {
             return
         }
 
-        val manualTaskTitles = LinkedHashSet<String>()
-        var handledTask = trySignInYebExpGold(queryResponse, manualTaskTitles) || indexResult.progressChanged
-        if (ApplicationHookConstants.isOffline()) return
         val adapter = YebExpGoldTaskFlowAdapter(this)
         val runResult = TaskFlowEngine(adapter, roundSleepMs = 425L).run()
         handledTask = runResult.progressChanged || handledTask
@@ -130,7 +130,7 @@ internal fun AntMember.handleYebExpGoldTasks() {
         }
         if (!handledTask) Log.member("余额宝体验金任务: 本轮未确认任务或兑换进展")
         if (manualTaskTitles.isNotEmpty()) {
-            Log.member("余额宝体验金任务待确认: "+manualTaskTitles.joinToString("、"))
+            Log.member("余额宝体验金任务未完成: "+manualTaskTitles.joinToString("、"))
         }
     } catch (e: CancellationException) {
         throw e
@@ -240,7 +240,7 @@ private class YebExpGoldTaskFlowAdapter(
         if (item.actionType == TaskFlowAction.RECEIVE.logName) return TaskFlowPhase.REWARD_READY
         return when (group.getRunStatus()) {
             "complete" -> TaskFlowPhase.TERMINAL
-            "not_sign", "sign" -> if (useIndex) TaskFlowPhase.UNKNOWN else TaskFlowPhase.SIGNUP_REQUIRED
+            "not_sign", "sign" -> if (useIndex) TaskFlowPhase.BUSINESS_ACTION else TaskFlowPhase.SIGNUP_REQUIRED
             "not_done" -> TaskFlowPhase.READY_TO_COMPLETE
             else -> TaskFlowPhase.UNKNOWN
         }
@@ -434,40 +434,43 @@ private fun getYebExpGoldVoucherConvertText(response: JSONObject): String {
         .orEmpty()
 }
 
-private fun trySignInYebExpGold(
-    queryResponse: JSONObject,
-    manualTaskTitles: MutableSet<String>
-): Boolean {
-    if (Status.hasFlagToday(StatusFlags.FLAG_ANTMEMBER_YEB_EXP_GOLD_SIGN_DONE)) {
-        return false
-    }
-
-    val todaySign = getYebExpGoldTodaySignItem(queryResponse) ?: return false
-    val signStatus = todaySign.optJSONObject("signInfo")
-        ?.optString("signStatus")
-        .orEmpty()
-        .uppercase()
-    if (signStatus == "SIGNED") {
-        Status.setFlagToday(StatusFlags.FLAG_ANTMEMBER_YEB_EXP_GOLD_SIGN_DONE)
-        return false
-    }
-    if (signStatus != "TO_SIGNED" && signStatus != "UNSIGNED") {
-        Log.error("AntMemberYebExpGold", "余额宝体验金签到状态未确认 status=$signStatus raw=$todaySign")
-        return false
-    }
-
-    val amount = todaySign.optJSONObject("prizeInfo")
-        ?.opt("prizeAmount")
-        ?.toString()
-        .orEmpty()
-    val title = if (amount.isBlank()) "余额宝体验金签到" else "余额宝体验金签到(${amount}元)"
+private fun trySignInYebExpGold(manualTaskTitles: MutableSet<String>): Boolean {
+    if (Status.hasFlagToday(StatusFlags.FLAG_ANTMEMBER_YEB_EXP_GOLD_SIGN_DONE)) return false
     val taskKey = "余额宝体验金签到"
     if (TaskBlacklist.isTaskInBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey)) {
-        Log.member("任务在自动跳过列表(黑名单)中，跳过[$title]")
+        Log.member("任务在自动跳过列表(黑名单)中，跳过[$taskKey]")
         return false
     }
-
+    var title = taskKey
     try {
+        val queryResponse = JSONObject(AntMemberYebExpGoldRpcCall.queryYebExpGoldIndex(2))
+        if (RpcDailyCircuit.isStopResponse(queryResponse) || RpcOfflineRisk.isHardBlocked(queryResponse) ||
+            ApplicationHookConstants.isOffline()
+        ) return false
+        check(isYebExpGoldSuccess(queryResponse)) {
+            "签到状态查询失败 rpc=com.alipay.yebscenebff.needle.expGold.index raw=$queryResponse"
+        }
+        val sign = queryResponse.optJSONObject("result")?.optJSONObject("sign")
+        check(sign != null && sign.optBoolean("success") && !sign.optBoolean("degraded")) {
+            "余额宝体验金签到状态查询未成功 raw=$queryResponse"
+        }
+        val signData = sign.optJSONObject("data")
+        val canSign = signData?.opt("canSign") as? Boolean
+        if (canSign == false) {
+            Status.setFlagToday(StatusFlags.FLAG_ANTMEMBER_YEB_EXP_GOLD_SIGN_DONE)
+            return false
+        }
+        val todaySign = getYebExpGoldTodaySignItem(queryResponse)
+        val signStatus = todaySign?.optJSONObject("signInfo")?.optString("signStatus").orEmpty().uppercase()
+        if (signStatus == "SIGNED") {
+            Status.setFlagToday(StatusFlags.FLAG_ANTMEMBER_YEB_EXP_GOLD_SIGN_DONE)
+            return false
+        }
+        check(canSign == true || signStatus == "TO_SIGNED" || signStatus == "UNSIGNED") {
+            "余额宝体验金签到状态未确认 status=$signStatus raw=$todaySign"
+        }
+        val amount = signData?.optString("prizeAmountFormat").orEmpty()
+        title = if (amount.isBlank()) taskKey else "$taskKey(${amount}元)"
         val signResponse = JSONObject(AntMemberYebExpGoldRpcCall.signInYebExpGold())
         if (RpcDailyCircuit.isStopResponse(signResponse) || RpcOfflineRisk.isHardBlocked(signResponse) ||
             ApplicationHookConstants.isOffline()
@@ -485,15 +488,17 @@ private fun trySignInYebExpGold(
         }
         var confirmedSign = getYebExpGoldTodaySignItem(signResponse)
         if (confirmedSign?.optJSONObject("signInfo")?.optString("signStatus") != "SIGNED") {
-            val refreshed = JSONObject(AntMemberYebExpGoldRpcCall.queryYebExpGoldMain())
+            val refreshed = JSONObject(AntMemberYebExpGoldRpcCall.queryYebExpGoldIndex(2))
             if (RpcDailyCircuit.isStopResponse(refreshed) || RpcOfflineRisk.isHardBlocked(refreshed) ||
                 ApplicationHookConstants.isOffline()
             ) return false
             confirmedSign = getYebExpGoldTodaySignItem(refreshed)
-            if (!isYebExpGoldSuccess(refreshed) ||
-                confirmedSign?.optJSONObject("signInfo")?.optString("signStatus") != "SIGNED"
+            val refreshedSign = refreshed.optJSONObject("result")?.optJSONObject("sign")
+            if (!isYebExpGoldSuccess(refreshed) || refreshedSign?.optBoolean("success") != true ||
+                refreshedSign.optBoolean("degraded") ||
+                refreshedSign.optJSONObject("data")?.opt("canSign") != false
             ) {
-                Log.error("AntMemberYebExpGold", "签到后未确认成功 rpc=com.alipay.yebscenebff.needle.yebExpGold.queryMain raw=$refreshed")
+                Log.error("AntMemberYebExpGold", "签到后未确认成功 rpc=com.alipay.yebscenebff.needle.expGold.index raw=$refreshed")
                 TaskBlacklist.addToBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey, title)
                 io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
                 manualTaskTitles.add(title)
@@ -510,7 +515,7 @@ private fun trySignInYebExpGold(
             TaskBlacklist.addToBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey, title)
             io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
         }
-        Log.printStackTrace("AntMemberYebExpGold", "余额宝体验金签到异常，不再回查或重签", t)
+        Log.printStackTrace("AntMemberYebExpGold", "余额宝体验金签到异常", t)
         manualTaskTitles.add(title)
         return false
     }
@@ -554,16 +559,12 @@ private fun getYebExpGoldErrorDesc(response: JSONObject): String {
 private fun getYebExpGoldTodaySignItem(queryResponse: JSONObject): JSONObject? {
     val signList = queryResponse.optJSONObject("result")
         ?.optJSONArray("signPrizeInfoList")
-        ?: queryResponse.optJSONObject("resultData")
-            ?.optJSONObject("signInData")
-            ?.optJSONArray("list")
         ?: return null
     for (index in 0 until signList.length()) {
         val signItem = signList.optJSONObject(index) ?: continue
         val signInfo = signItem.optJSONObject("signInfo")
         val signDateDesc = signInfo?.optString("signDateDesc").orEmpty()
-        val displayDate = signItem.optString("displayDate")
-        if (signDateDesc == "TODAY" || displayDate.contains("今天")) {
+        if (signDateDesc == "TODAY") {
             return signItem
         }
     }

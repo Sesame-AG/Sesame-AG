@@ -410,7 +410,7 @@ class AntMember : ModelTask() {
         modelFields.addField(
             BooleanModelField(
                 "memberPointExchangeBenefit", "会员积分 | 兑换权益", false
-            ).withDesc("按“会员积分 | 兑换列表”处理已勾选权益；仅纯积分虚拟道具自动兑换，实付或下单权益只记录提醒。").also { memberPointExchangeBenefit = it })
+            ).withDesc("自动兑换所选的纯积分虚拟道具；实付或下单权益需手动处理。").also { memberPointExchangeBenefit = it })
         modelFields.addField(
             SelectModelField(
                 "memberPointExchangeBenefitList",
@@ -3011,7 +3011,7 @@ class AntMember : ModelTask() {
             return TaskFlowActionResult.failure(
                 failureType = TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
                 code = "TARGET_BUSINESS_INVALID",
-                message = "缺少可闭环BROWSE字段",
+                message = "BROWSE 任务参数缺失",
                 rpc = "AntMemberRpcCall.executeMemberTask",
                 detail = currentMemberTaskActionDetail(task, "execute")
             )
@@ -3064,23 +3064,21 @@ class AntMember : ModelTask() {
                     detail = currentMemberTaskActionDetail(task, "execute"), continueCurrentRoundOnFailure = true,
                 )
             }
-            if (executeObject != null) {
-                val rpc = "AntMemberRpcCall.executeMemberTask"
-                val detail = currentMemberTaskActionDetail(task, "execute")
-                if (stopMemberCoreTasksForRpcRisk("AntMember.memberTask.execute", executeObject)) {
-                    return memberDomainTaskFailureResult(item, executeObject, executeResponse, rpc, detail)
-                }
-                if (isSkippableMemberTaskRejection(executeObject)) {
-                    return TaskFlowActionResult.failure(
-                        failureType = TaskRpcFailureType.BUSINESS_LIMIT,
-                        code = extractMemberDomainRpcCode(executeObject).ifBlank { "NOT_PROMO_RULE_QUALIFIED" },
-                        message = extractMemberDomainRpcMessage(executeObject).ifBlank { "不满足任务的营销规则条件" },
-                        rpc = rpc, raw = executeResponse, detail = detail,
-                    )
-                }
-                if (!ResChecker.checkRes(TAG, "执行会员任务失败:", executeObject)) {
-                    return memberDomainTaskFailureResult(item, executeObject, executeResponse, rpc, detail)
-                }
+            val rpc = "AntMemberRpcCall.executeMemberTask"
+            val detail = currentMemberTaskActionDetail(task, "execute")
+            if (stopMemberCoreTasksForRpcRisk("AntMember.memberTask.execute", executeObject)) {
+                return memberDomainTaskFailureResult(item, executeObject, executeResponse, rpc, detail)
+            }
+            if (isSkippableMemberTaskRejection(executeObject)) {
+                return TaskFlowActionResult.failure(
+                    failureType = TaskRpcFailureType.BUSINESS_LIMIT,
+                    code = extractMemberDomainRpcCode(executeObject).ifBlank { "NOT_PROMO_RULE_QUALIFIED" },
+                    message = extractMemberDomainRpcMessage(executeObject).ifBlank { "不满足任务的营销规则条件" },
+                    rpc = rpc, raw = executeResponse, detail = detail,
+                )
+            }
+            if (!ResChecker.checkRes(TAG, "执行会员任务失败:", executeObject)) {
+                return memberDomainTaskFailureResult(item, executeObject, executeResponse, rpc, detail)
             }
         }
 
@@ -4139,7 +4137,7 @@ class AntMember : ModelTask() {
         val status = task.optString("taskProcessStatus")
         val reason = resolvePendingInsuredTaskReason(taskMainType, taskType, operationType, taskCategory)
         Log.member(
-            "保障金🏥[任务中心-$title]#待手动闭环 reason=$reason " +
+            "保障金🏥[任务中心-$title]#需手动完成 reason=$reason " +
                 "taskId=$taskId status=$status taskType=$taskType " +
                 "operationType=$operationType category=$taskCategory"
         )
@@ -4153,15 +4151,15 @@ class AntMember : ModelTask() {
     ): String {
         return when {
             taskMainType == "ISSUED_TASK" || taskType == "ISSUED_TASK" || taskCategory == "TRANSFER" ->
-                "投保/转账类任务暂未确认稳定领奖闭环"
+                "投保或转账任务"
 
             taskMainType == "EXPLAIN_INTELLIGENCE" || taskType == "EXPLAIN_INTELLIGENCE" ->
-                "讲解/视频类任务暂未确认稳定播放完成闭环"
+                "讲解或视频任务"
 
             taskMainType == "COMMON_TASK" || taskType == "COMMON_TASK" || operationType == "COMMON_TASK" ->
-                "COMMON_TASK已观察到状态机，但暂未确认稳定发奖闭环"
+                "COMMON_TASK 暂不支持自动领奖"
 
-            else -> "任务类型待后续抓包确认闭环"
+            else -> "暂不支持该任务类型"
         }
     }
 
@@ -4558,7 +4556,7 @@ class AntMember : ModelTask() {
             "VIDEO_TASK", "AD_VIDEO_TASK" -> "视频广告任务"
             else -> skipReason
         }
-        Log.member("$logPrefix[$taskTitle]#识别到$detail，未纳入白名单闭环，跳过")
+        Log.member("$logPrefix[$taskTitle]#暂不支持自动处理，跳过：$detail")
     }
 
     private fun hasExplicitMemberAdTaskMarker(
@@ -5932,6 +5930,33 @@ class AntMember : ModelTask() {
             return false
         }
 
+        override fun isPendingActionResolved(
+            item: TaskFlowItem,
+            action: TaskFlowAction,
+            response: JSONObject,
+            items: List<TaskFlowItem>,
+        ): Boolean {
+            if (action != TaskFlowAction.COMPLETE ||
+                response.optJSONObject("data")?.optJSONObject("taskModule")?.optBoolean("reachTaskCertLimit") != true
+            ) return false
+            // 日限只停止新动作，已提交任务仍按原组件身份确认，不能用额度替代完成。
+            val descriptor = GameCenterPlayRpcCall.describeTask(item.raw)
+            val game = descriptor.mappedTask ?: return false
+            val channel = descriptor.urlParameters["channel"].orEmpty().ifBlank { game.channel }
+            val component = GameCenterPlayRpcCall.queryNonDurationTasks(descriptor, channel)
+            if (!component.accepted) {
+                logError("日限后外部游戏组件确认失败 taskId=${item.id} raw=${component.raw}")
+                return false
+            }
+            val refreshed = JSONObject(item.raw?.toString() ?: return false)
+            val data = component.response?.optJSONObject("data") ?: return false
+            for (key in listOf("externalGameCenterTaskComponentVO", "ladderTaskComponentVO")) {
+                refreshed.remove(key)
+                data.optJSONObject(key)?.let { refreshed.put(key, it) }
+            }
+            return hasProgress(item, item.copy(raw = refreshed))
+        }
+
         override fun isBlacklisted(item: TaskFlowItem): Boolean = isMemberTaskInBlacklist(item.id, item.title)
         override fun mapPhase(item: TaskFlowItem): TaskFlowPhase {
             if (item.status in setOf("FINISHED", "RECEIVED", "DONE", "COMPLETED")) return TaskFlowPhase.TERMINAL
@@ -6429,7 +6454,7 @@ class AntMember : ModelTask() {
                 if (taskType.equals("GAME_TRAN_TASK", ignoreCase = true)) {
                     "等待游戏业务状态推进：${GameCenterPlayRpcCall.resolveTaskAction(raw).reason}"
                 } else {
-                    "当前暂无稳定自动闭环:taskType=$taskType"
+                    "暂不支持自动完成:taskType=$taskType"
                 },
             )
             hasBlockingFailure = true
@@ -7257,12 +7282,12 @@ class AntMember : ModelTask() {
                     "等待游戏业务状态推进：${GameCenterPlayRpcCall.resolveTaskAction(raw).reason}"
                 }
                 raw.optString("actionType").equals("LIGHT_AD_TASK", ignoreCase = true) -> {
-                    "P2E广告完成分支尚未接入，保留任务并处理已生成奖励"
+                    "P2E 广告需手动完成"
                 }
                 else -> {
                     val taskType = raw.optString("taskType").ifBlank { "UNKNOWN" }
                     val actionType = raw.optString("actionType").ifBlank { "UNKNOWN" }
-                    "任务类型尚未接入当前适配器，保留待办:taskType=$taskType actionType=$actionType"
+                    "暂不支持该任务类型:taskType=$taskType actionType=$actionType"
                 }
             }
             logSkipOnce(item, reason)
@@ -8149,7 +8174,7 @@ class AntMember : ModelTask() {
     private fun completeGuardianAnswerPendingTask(): DailyTaskProcessResult {
         val userId = resolveBeanGuardianUserId()
         if (userId.isNullOrBlank()) {
-            Log.error("$TAG.completeGuardianAnswerPendingTask", "安心豆🫘[保险知识闯关]#缺少当前userId，无法进入答题闭环")
+            Log.error("$TAG.completeGuardianAnswerPendingTask", "安心豆🫘[保险知识闯关]#缺少当前userId，无法答题")
             return DailyTaskProcessResult.UNKNOWN_FAILURE
         }
 
@@ -8246,7 +8271,7 @@ class AntMember : ModelTask() {
         val finalStatus = resolveGuardianAnswerStatus(finalObject)
         return when {
             isGuardianAnswerHandledStatus(finalStatus) -> {
-                Log.member("安心豆🫘[保险知识闯关]#答题闭环完成:$finalStatus")
+                Log.member("安心豆🫘[保险知识闯关]#答题完成:$finalStatus")
                 DailyTaskProcessResult.HANDLED
             }
 
@@ -8256,7 +8281,7 @@ class AntMember : ModelTask() {
             }
 
             else -> {
-                Log.member("安心豆🫘[保险知识闯关]#未完成答题闭环，当前状态:${finalStatus.ifBlank { "UNKNOWN" }}")
+                Log.member("安心豆🫘[保险知识闯关]#答题未完成，当前状态:${finalStatus.ifBlank { "UNKNOWN" }}")
                 DailyTaskProcessResult.PENDING
             }
         }
@@ -10267,7 +10292,7 @@ class AntMember : ModelTask() {
                         Log.member("商家服务🏬[$scene]#参数无效，跳过:$detail")
 
                     TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE ->
-                        Log.member("商家服务🏬[$scene]#当前链路不支持自动闭环:$detail")
+                        Log.member("商家服务🏬[$scene]#暂不支持自动完成:$detail")
 
                     TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW ->
                         Log.member("商家服务🏬[$scene]#接口失败:$detail")

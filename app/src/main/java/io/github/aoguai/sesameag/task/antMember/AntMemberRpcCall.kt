@@ -1,6 +1,7 @@
 package io.github.aoguai.sesameag.task.antMember
 
 import io.github.aoguai.sesameag.entity.RpcEntity
+import io.github.aoguai.sesameag.hook.ApplicationHook
 import io.github.aoguai.sesameag.hook.RequestManager
 import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
 import io.github.aoguai.sesameag.util.maps.UserMap
@@ -22,7 +23,6 @@ object AntMemberRpcCall {
     private const val BEAN_POSITION_ENTRANCE = "insplatform_mine_anxindou"
     private const val BEAN_POSITION_SCENE = "POSITION"
     private const val BEAN_PAGE_URL = "https://render.alipay.com/p/yuyan/180020010001266083/blueBean.html"
-    private const val BEAN_PAGE_CLIENT_VERSION = "AP/10.8.20.8000"
     private const val BEAN_TASK_CENTER_SCENARIO = "AXD_TAK_LIST_AP15241780"
     private const val METHOD_QUERY_MULTI_SCENE_WAIT_TO_GAIN_LIST =
         "com.alipay.insgiftbff.insgiftMain.queryMultiSceneWaitToGainList"
@@ -69,7 +69,7 @@ object AntMemberRpcCall {
     private fun buildBeanPageHeaders(bizScenario: String? = null): Map<String, String> =
         linkedMapOf<String, String>().apply {
             put("appPage", BEAN_PAGE_URL)
-            put("clientVersion", BEAN_PAGE_CLIENT_VERSION)
+            put("clientVersion", "AP/${ApplicationHook.alipayVersion.versionString}")
             if (!bizScenario.isNullOrBlank()) {
                 put("bizScenario", bizScenario)
             }
