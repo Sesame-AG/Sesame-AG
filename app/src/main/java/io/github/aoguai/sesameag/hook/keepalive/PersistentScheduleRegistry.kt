@@ -88,7 +88,7 @@ object PersistentScheduleRegistry {
                     schedules.removeAll(removed.toSet())
                     save(schedules)
                 }
-                Log.record(TAG, "持久调度已因禁止系统调度前台拉起目标应用而未注册[${effective.name}]")
+                Log.record(TAG, "自动拉起已关闭，未注册持久任务[${effective.name}]")
                 return@withRegistryLock effective.withFailure(prepared.blockedReason, now)
             }
             replaced.firstOrNull { isSameScheduledTask(it, effective) }?.let {
@@ -380,7 +380,7 @@ object PersistentScheduleRegistry {
                 val prepared = PersistentLaunchPolicy.prepareScheduleForRegistration(context, schedule)
                 if (prepared.blockedReason != null) {
                     StoreAccess.afterTransaction { SystemWakeScheduler.cancelLaunchConfirmationTimeout(schedule.id) }
-                    Log.record(TAG, "持久调度已因禁止系统调度前台拉起目标应用而停用[${schedule.name}]")
+                    Log.record(TAG, "自动拉起已关闭，停用持久任务[${schedule.name}]")
                     continue
                 }
                 retained.add(prepared.schedule)
@@ -414,11 +414,19 @@ object PersistentScheduleRegistry {
         id: String,
         now: Long = System.currentTimeMillis(),
         source: String = "registry",
+        expected: PersistentSchedule? = null,
     ) {
-        val schedule = get(id)
-        markFired(id, now, source)
-        if (context != null && schedule != null) {
-            SystemWakeScheduler.schedule(context, schedule, silent = true)
+        val schedule = withRegistryLock {
+            val current = get(id) ?: return@withRegistryLock null
+            if (expected != null && current != expected) return@withRegistryLock null
+            updateSchedule(id, source) {
+                if (it.state in terminalScheduleStates) it else it.withFired(now)
+            }
+            current
+        } ?: return
+        if (context != null) SystemWakeScheduler.schedule(context, schedule, silent = true)
+        if (schedule.kind == PersistentScheduleKind.MODULE_CHILD && schedule.state !in terminalScheduleStates) {
+            ApplicationHookCore.dispatchIfNeeded()
         }
     }
 
@@ -570,24 +578,19 @@ object PersistentScheduleRegistry {
         error: String,
         now: Long = System.currentTimeMillis(),
         source: String = "worker_completion",
+        expected: PersistentSchedule? = null,
     ): Boolean {
-        val schedule = get(id)
-        var changed = false
-        updateSchedule(id, source) { current ->
-            if (current.state in activeModuleChildStates) {
-                changed = true
-                current.withFailure(error, now)
-            } else {
-                current
+        val schedule = withRegistryLock {
+            val current = get(id) ?: return@withRegistryLock null
+            if (current.state !in activeModuleChildStates || (expected != null && current != expected)) {
+                return@withRegistryLock null
             }
-        }
-        if (changed) {
-            if (context != null && schedule != null) {
-                SystemWakeScheduler.schedule(context, schedule, silent = true)
-            }
-            ApplicationHookCore.dispatchIfNeeded()
-        }
-        return changed
+            updateSchedule(id, source) { it.withFailure(error, now) }
+            current
+        } ?: return false
+        if (context != null) SystemWakeScheduler.schedule(context, schedule, silent = true)
+        ApplicationHookCore.dispatchIfNeeded()
+        return true
     }
 
     fun markFailed(
@@ -704,7 +707,7 @@ object PersistentScheduleRegistry {
             val prepared = PersistentLaunchPolicy.prepareScheduleForRegistration(context, schedule)
             if (prepared.blockedReason != null) {
                 StoreAccess.afterTransaction { SystemWakeScheduler.cancelLaunchConfirmationTimeout(schedule.id) }
-                Log.record(TAG, "持久调度已因禁止系统调度前台拉起目标应用而停用[${schedule.name}]")
+                Log.record(TAG, "自动拉起已关闭，停用持久任务[${schedule.name}]")
                 continue
             }
             retained.add(prepared.schedule)

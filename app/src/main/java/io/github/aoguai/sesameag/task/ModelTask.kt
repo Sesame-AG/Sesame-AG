@@ -348,11 +348,8 @@ abstract class ModelTask : Model() {
         block: suspend () -> TaskExecutionOutcome,
     ): Boolean {
         val context = ApplicationHook.appContext ?: return false
-        val schedule = if (persistent) PersistentScheduleRegistry.get(scheduleId) ?: return false else null
-        if (schedule != null &&
-            (schedule.ownerUserId != ownerUserId || schedule.sessionEpoch != sessionEpoch ||
-                !PersistentScheduleRegistry.markRunning(scheduleId, source = source, expected = schedule))
-        ) return false
+        var schedule = if (persistent) PersistentScheduleRegistry.get(scheduleId) ?: return false else null
+        if (schedule?.let { it.ownerUserId != ownerUserId || it.sessionEpoch != sessionEpoch } == true) return false
         val report = TaskExecutionReport(AccountSessionIdentity(ownerUserId, sessionEpoch))
         val worker = runCatching {
             report.ensureCurrent()
@@ -367,8 +364,15 @@ abstract class ModelTask : Model() {
                         if (!AccountSessionCoordinator.isCurrentSession(ownerUserId, sessionEpoch) ||
                             ApplicationHookConstants.isOffline() || !WorkflowRootGuard.isExecutionAllowed()
                         ) throw CancellationException("persistent_child_session_unavailable")
-                        if (schedule != null && System.currentTimeMillis() > schedule.deadlineAtMs()) {
-                            PersistentScheduleRegistry.markFailed(context, scheduleId, "worker_start_after_deadline", source = source)
+                        schedule?.let { queued ->
+                            val startedAt = System.currentTimeMillis()
+                            if (!PersistentScheduleRegistry.markRunning(scheduleId, startedAt, source, expected = queued)) {
+                                return@submit
+                            }
+                            schedule = queued.withRunning(startedAt)
+                        }
+                        if (schedule?.let { System.currentTimeMillis() > it.deadlineAtMs() } == true) {
+                            PersistentScheduleRegistry.markFailed(context, scheduleId, "worker_start_after_deadline", source = source, expected = schedule)
                             Log.error(TAG, "持久任务等待执行时超过截止时间[${getName()}] id=$scheduleId")
                             return@submit
                         }
@@ -393,19 +397,19 @@ abstract class ModelTask : Model() {
                             TaskExecutionOutcome.SUCCESS,
                             TaskExecutionOutcome.DEFERRED -> {
                                 // FIRED 表示本次执行结束，已登记的到期动作由所属流程继续处理。
-                                if (persistent) PersistentScheduleRegistry.markFired(context, scheduleId, source = source)
+                                if (persistent) PersistentScheduleRegistry.markFired(context, scheduleId, source = source, expected = schedule)
                                 if (outcome == TaskExecutionOutcome.DEFERRED) {
                                     Log.record(TAG, "持久任务本次执行结束，业务待续接[${getName()}] id=$scheduleId")
                                 }
                             }
                             TaskExecutionOutcome.FAILED -> {
                                 Log.error(TAG, "持久任务执行失败[${getName()}] id=$scheduleId，详见业务错误日志")
-                                if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, "business_execution_failed", source = source)
+                                if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, "business_execution_failed", source = source, expected = schedule)
                             }
                             TaskExecutionOutcome.CANCELLED,
                             TaskExecutionOutcome.SKIPPED -> {
                                 Log.record(TAG, "持久任务未完成执行[${getName()}] id=$scheduleId outcome=$outcome")
-                                if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, "execution_$outcome", source = source)
+                                if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, "execution_$outcome", source = source, expected = schedule)
                             }
                         }
                         if (outcome != TaskExecutionOutcome.CANCELLED && outcome != TaskExecutionOutcome.SKIPPED) {
@@ -413,13 +417,13 @@ abstract class ModelTask : Model() {
                         }
                     }
                 } catch (e: CancellationException) {
-                    if (persistent) PersistentScheduleRegistry.markWorkerFailedIfActive(context, scheduleId, "worker_cancelled:${e.message}", source = source)
+                    if (persistent) PersistentScheduleRegistry.markWorkerFailedIfActive(context, scheduleId, "worker_cancelled:${e.message}", source = source, expected = schedule)
                     Log.record(TAG, "持久任务中断[${getName()}] id=$scheduleId reason=${e.message}")
                     throw e
                 } catch (t: Throwable) {
                     report.recordException()
                     Log.printStackTrace(TAG, "持久任务执行异常[${getName()}] id=$scheduleId", t)
-                    if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, t.message ?: t.javaClass.name, source = source)
+                    if (persistent) PersistentScheduleRegistry.markFailed(context, scheduleId, t.message ?: t.javaClass.name, source = source, expected = schedule)
                 } finally {
                     lease?.close()
                     if (report.hasException) onTaskRunFailure()
@@ -427,11 +431,11 @@ abstract class ModelTask : Model() {
             }
         }.onFailure {
             Log.printStackTrace(TAG, "持久任务提交失败[${getName()}] id=$scheduleId", it)
-            if (persistent) PersistentScheduleRegistry.markWorkerFailedIfActive(context, scheduleId, "worker_submit_failed", source = source)
+            if (persistent) PersistentScheduleRegistry.markWorkerFailedIfActive(context, scheduleId, "worker_submit_failed", source = source, expected = schedule)
         }.getOrNull() ?: return false
         worker.invokeOnCompletion { error ->
             if (persistent) PersistentScheduleRegistry.markWorkerFailedIfActive(context, scheduleId,
-                "worker_completed_without_terminal_state:${error?.javaClass?.simpleName ?: "none"}", source = source)
+                "worker_completed_without_terminal_state:${error?.javaClass?.simpleName ?: "none"}", source = source, expected = schedule)
         }
         worker.start()
         return true
