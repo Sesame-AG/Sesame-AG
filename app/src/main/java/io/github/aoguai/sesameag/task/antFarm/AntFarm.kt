@@ -403,7 +403,7 @@ class AntFarm : ModelTask() {
                 "recordFarmGame",
                 "庄园小游戏 | 改分",
                 false
-            ).withDesc("按服务端次数执行庄园小游戏；飞行赛逐局检查饲料空间，不等待加速卡或其他玩法完成。").also { recordFarmGame = it })
+            ).withDesc("自动完成庄园小游戏；飞行赛按饲料剩余容量逐局进行。").also { recordFarmGame = it })
         modelFields.addField(
             BooleanModelField(
                 "enableChouchoule",
@@ -448,10 +448,10 @@ class AntFarm : ModelTask() {
             })
         modelFields.addField(BooleanModelField(
             "useFullRewardTool", "道具满时自动使用一次后领奖", false,
-        ).withDesc("待领奖道具容量不足时，按使用条件尝试消耗一张并回查库存；仍不足时保留待领奖。").also { useFullRewardTool = it })
+        ).withDesc("领奖时道具已满，会尝试使用一张腾出容量。").also { useFullRewardTool = it })
         modelFields.addField(ChoiceModelField(
             "specialFoodSelection", "美食选择策略（自己与家庭）", 0, arrayOf("原有逻辑", "库存最多优先"),
-        ).withDesc("库存最多优先会在每批选择数量最多的美食；补蛋时可能比原有优化方案多产生少量进度。").also { specialFoodSelection = it })
+        ).withDesc("库存最多优先：每批选择数量最多的美食，补蛋时可能超出目标进度。").also { specialFoodSelection = it })
         modelFields.addField(
             BooleanModelField(
                 "useBigEaterTool",
@@ -1893,16 +1893,41 @@ modelFields.addField(
         UserMap.currentUid, ExchangeOptionsRefreshBridge.TARGET_FARM_PARADISE, forceRefresh
     ) { session ->
         try {
-            val jo = session.read("mallHome", JSONObject(), "乐园商城列表") {
-                JSONObject(AntFarmRpcCall.getMallHome())
+            val mallItemSimpleList = JSONArray()
+            val seenIds = mutableSetOf<String>()
+            var startIndex = 0
+            var jo = JSONObject()
+            while (true) {
+                jo = session.read("mallHome", JSONObject().put("startIndex", startIndex), "乐园商城列表偏移 $startIndex") {
+                    JSONObject(AntFarmRpcCall.getMallHome(startIndex))
+                }
+                if (!ResChecker.checkRes(TAG, jo)) {
+                    onFailure?.invoke(farmResourceFailure("getMallHome", jo))
+                    throw IllegalStateException("小鸡乐园币刷新权益列表失败: startIndex=$startIndex raw=$jo")
+                }
+                val page = jo.getJSONArray("mallItemSimpleList")
+                val previousCount = seenIds.size
+                for (index in 0 until page.length()) {
+                    val item = page.getJSONObject(index)
+                    val spuId = item.getString("spuId")
+                    check(spuId.isNotBlank()) { "小鸡乐园币兑换商品缺少 spuId: $item" }
+                    if (seenIds.add(spuId)) mallItemSimpleList.put(item)
+                }
+                val hasMore = jo.getBoolean("hasMore")
+                check(page.length() == 0 || seenIds.size > previousCount) { "小鸡乐园币兑换列表重复页: startIndex=$startIndex" }
+                if (!hasMore) {
+                    session.commit(JSONObject().put("done", true), page.length(), "生成完整选项并保存")
+                    break
+                }
+                val nextStartIndex = jo.getInt("nextStartIndex")
+                check(page.length() > 0 && nextStartIndex > startIndex) {
+                    "小鸡乐园币兑换列表分页未前进: startIndex=$startIndex nextStartIndex=$nextStartIndex"
+                }
+                session.commit(JSONObject().put("startIndex", nextStartIndex), page.length(), "乐园商城列表偏移 $nextStartIndex")
+                startIndex = nextStartIndex
+                session.pageTurnDelay()
             }
-            if (!ResChecker.checkRes(TAG, jo)) {
-                onFailure?.invoke(farmResourceFailure("getMallHome", jo))
-                Log.error(TAG, "小鸡乐园币💸[设置页刷新权益列表失败]")
-                throw IllegalStateException("小鸡乐园币刷新权益列表失败")
-            }
-            val mallItemSimpleList = jo.optJSONArray("mallItemSimpleList") ?: throw IllegalStateException("小鸡乐园币兑换列表缺少 mallItemSimpleList")
-            session.commit(JSONObject().put("done", true), mallItemSimpleList.length(), "生成完整选项并保存")
+            jo.put("mallItemSimpleList", mallItemSimpleList)
             val rows = mutableListOf<ExchangeOptionRow>()
             for (i in 0..<mallItemSimpleList.length()) {
                 val mallItemInfo = mallItemSimpleList.optJSONObject(i) ?: continue
@@ -4032,7 +4057,7 @@ modelFields.addField(
         }
 
         if (ResChecker.checkRes(TAG, jo)) {
-            Log.farm("庄园任务使用finishTask新闭环🧾[$title]")
+            Log.farm("庄园任务🧾[$title]提交完成请求")
             return TaskFlowActionResult.success()
         }
         return buildFarmTaskFailureResult(
@@ -4160,7 +4185,7 @@ modelFields.addField(
                 return true
             }
             if (item.id == HIRE_LOW_ACTIVITY_TASK_ID || item.type == HIRE_LOW_ACTIVITY_TASK_ID) {
-                logFarmTaskDecisionOnce(item, "由专用候选雇佣闭环负责，跳过日常任务流")
+                logFarmTaskDecisionOnce(item, "由雇佣小鸡任务处理")
                 return true
             }
             if ((item.type == "tab3_gyg" || route == FarmTaskClosureRoute.AiKitchenDraw) && enableChouchoule?.value != true) {
@@ -4211,11 +4236,23 @@ modelFields.addField(
                         val gameAppId = descriptor.gameAppId.ifBlank {
                             item.raw?.optJSONObject("categorizationParamModel")?.optString("game_id").orEmpty()
                         }
+                        if (taskSceneCode == "ANTFARM_FOOD_TASK" && item.raw?.optString("taskMode") == "VIEW") {
+                            return handleGeneralTask(item.type, item.title)
+                                .copy(refreshAfterAction = true)
+                        }
                         val game = GameTask.fromAppId(gameAppId)
                         if (game != null) {
                             return CoroutineUtils.runBlockingSafe {
                                 NonDurationGameTask.advance(game, item.raw, detail = "scene=$taskSceneCode taskId=${item.id}",
-                                    logger = { Log.farm(it) })
+                                    logger = { Log.farm(it) },
+                                    confirmProgress = if (item.type == "AI_KITCHEN_GAME_MSQYJ") {
+                                        {
+                                            val response = query()
+                                            if (!isQuerySuccess(response) || !isQueryComplete(response)) null
+                                            else extractItems(response).firstOrNull { it.id == item.id && it.type == item.type }
+                                                ?.let { it.status == TaskStatus.FINISHED.name || it.status == TaskStatus.RECEIVED.name }
+                                        }
+                                    } else null)
                             } ?: TaskFlowActionResult.failure(TaskRpcFailureType.RETRYABLE_RPC,
                                 message = "游戏上报中断", rpc = "GameTask.reportDetailed")
                         }

@@ -254,9 +254,10 @@ class ChouChouLe {
                 override fun mapPhase(item: TaskFlowItem) = when (item.status) {
                     "FINISHED" -> TaskFlowPhase.REWARD_READY
                     "TODO" -> when {
-                        // 抓包确认这两项依赖充值消费，保留领奖分支，不代替真实业务提交完成。
-                        item.id == "MYZY_pay_rcccl_fkssj" || item.id == "MYZY_pay_IPccl_fkssj" ->
-                            TaskFlowPhase.BUSINESS_ACTION
+                        currentTasks[item.id]?.let { task ->
+                            task.taskMode == "TRIGGER" && task.categorizationSecondLevel == "Game" &&
+                                task.categorizationThirdLevel == "IAP"
+                        } == true -> TaskFlowPhase.BUSINESS_ACTION
                         (item.limit ?: 0) <= 0 || (item.current ?: 0) < (item.limit ?: 0) ->
                             TaskFlowPhase.READY_TO_COMPLETE
                         else -> TaskFlowPhase.TERMINAL
@@ -794,7 +795,7 @@ class ChouChouLe {
                 }
                 val detail = queryIpDrawMallItemDetail(currentItem)
                 if (detail == null) {
-                    Log.farm("[自动兑换]: [${currentItem.name}] 跳过：缺少详情复核闭环")
+                    Log.farm("[自动兑换]: [${currentItem.name}] 跳过：无法确认商品详情")
                     continue
                 }
                 currentItem = detail.item

@@ -1740,9 +1740,9 @@ object AntFarmRpcCall {
     }
 
     @JvmStatic
-    fun getMallHome(): String {
+    fun getMallHome(startIndex: Int = 0): String {
         val data =
-            "[{\"bizType\":\"ANTFARM_GAME_CENTER\",\"pageSize\":10,\"requestType\":\"NORMAL\",\"sceneCode\":\"ANTFARM\",\"source\":\"H5\",\"startIndex\":0}]"
+            "[{\"bizType\":\"ANTFARM_GAME_CENTER\",\"pageSize\":10,\"requestType\":\"NORMAL\",\"sceneCode\":\"ANTFARM\",\"source\":\"H5\",\"startIndex\":$startIndex}]"
         return requestString("com.alipay.charitygamecenter.getMallHome", data)
     }
 
