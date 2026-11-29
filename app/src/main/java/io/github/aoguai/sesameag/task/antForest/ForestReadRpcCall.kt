@@ -72,10 +72,7 @@ internal class ForestReadRpcCall(var token: String) {
         try {
             captureId = RpcTrafficCapture.recordModuleHttpRequest(
                 request.url.toString(), request.method, request.headers.toMultimap(), text.orEmpty())
-            val client = (if (shortTimeout) SHORT_CLIENT else CLIENT).newBuilder()
-                // 只读查询可自动恢复连接失败；POST 结果未知时仍由持久状态回查。
-                .retryOnConnectionFailure(request.method == "GET")
-                .build()
+            val client = if (shortTimeout) SHORT_CLIENT else CLIENT
             return client.newCall(request).execute().use { response ->
                 val httpCode = response.code
                 val raw = response.body.string()
@@ -108,7 +105,7 @@ internal class ForestReadRpcCall(var token: String) {
             .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
-            // 上报结果未知时由持久状态回查，传输层不能自动重放请求。
+            // 请求失败直接结束，传输层不自动重放请求。
             .retryOnConnectionFailure(false)
             .followRedirects(false)
             .followSslRedirects(false)
