@@ -798,6 +798,13 @@ object AntFarmRpcCall {
             ),
         )
 
+    @JvmStatic
+    fun makeSnack(count: Int): String =
+        requestString(
+            "com.alipay.antfarm.makeSnack",
+            "[{\"count\":$count,\"requestType\":\"NORMAL\",\"sceneCode\":\"ANTFARM\",\"source\":\"H5\"}]",
+        )
+
     // 惊喜礼包
     @JvmStatic
     fun drawLotteryPlus(): String =

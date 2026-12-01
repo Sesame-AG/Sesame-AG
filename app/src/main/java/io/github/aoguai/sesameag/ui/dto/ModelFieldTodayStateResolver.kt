@@ -442,10 +442,6 @@ object ModelFieldTodayStateResolver {
                 flag(StatusFlags.FLAG_ANTSTALL_TASKS_DONE, "今日新村任务已处理")
             }
 
-            "AntFarm.doFarmTask" -> {
-                flag(StatusFlags.FLAG_FARM_TASK_FINISHED, "今日支持的基础任务已完成")
-            }
-
             "AntFarm.paradiseCoinExchangeBenefit",
             "AntFarm.paradiseCoinExchangeBenefitList",
             -> {

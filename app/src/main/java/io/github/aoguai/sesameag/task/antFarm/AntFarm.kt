@@ -274,8 +274,9 @@ class AntFarm : ModelTask() {
     internal var doFarmTask: BooleanModelField? = null // 做饲料任务
     internal var useAccelerateTool: BooleanModelField? = null
     private var useFullRewardTool: BooleanModelField? = null
+    private var useFeedToMakeSnack: BooleanModelField? = null
     internal var specialFoodSelection: ChoiceModelField? = null
-    private var useBigEaterTool: BooleanModelField? = null // ✅ 新增加饭卡
+    internal var useBigEaterTool: BooleanModelField? = null // ✅ 新增加饭卡
 
     /**
      * 喂鸡列表
@@ -449,6 +450,9 @@ class AntFarm : ModelTask() {
         modelFields.addField(BooleanModelField(
             "useFullRewardTool", "道具满时自动使用一次后领奖", false,
         ).withDesc("领奖时道具已满，会尝试使用一张腾出容量。").also { useFullRewardTool = it })
+        modelFields.addField(BooleanModelField(
+            "useFeedToMakeSnack", "饲料兑换面包", false,
+        ).withDesc("活动开放且领奖容量不足时，保留喂食和雇佣所需饲料，按需兑换面包。").also { useFeedToMakeSnack = it })
         modelFields.addField(ChoiceModelField(
             "specialFoodSelection", "美食选择策略（自己与家庭）", 0, arrayOf("原有逻辑", "库存最多优先"),
         ).withDesc("库存最多优先：每批选择数量最多的美食，补蛋时可能超出目标进度。").also { specialFoodSelection = it })
@@ -2291,10 +2295,6 @@ modelFields.addField(
                     }
                 }
 
-                if (jo.has("lotteryPlusInfo")) { //彩票附加信息
-                    drawLotteryPlus(jo.getJSONObject("lotteryPlusInfo"))
-                }
-
                 if (acceptGift?.value == true &&
                     foodStockLimit - foodStock >= 10 &&
                     shouldAcceptGift(subFarmVO)
@@ -3649,7 +3649,7 @@ modelFields.addField(
      * 添加组件，雇佣，会员签到，逛咸鱼，今日头条极速版，UC浏览器
      * 一起拿饲料，到店付款，线上支付，鲸探
      */
-    private fun doFarmTasks(): TaskFlowRunResult {
+    internal fun doFarmTasks(): TaskFlowRunResult {
         return try {
             val result = TaskFlowEngine(
                 FarmDailyTaskFlowAdapter(), roundSleepMs = 680L, executionState = farmTaskExecutionState,
@@ -4079,14 +4079,7 @@ modelFields.addField(
         override val flowName: String = if (taskSceneCode == "ANTFARM_AI_KITCHEN_TASK") "小鸡大厨食材任务" else "庄园饲料任务"
         override val stateScope: String = "antFarm:$taskSceneCode"
 
-        override fun isFlowHandledToday(): Boolean =
-            taskSceneCode == "ANTFARM_FOOD_TASK" && Status.hasFlagToday(StatusFlags.FLAG_FARM_TASK_FINISHED)
-
         override fun isQueryComplete(response: JSONObject): Boolean = response.optJSONArray("farmTaskList") != null
-
-        override fun onAllTasksDone(snapshot: TaskFlowSnapshot) {
-            if (taskSceneCode == "ANTFARM_FOOD_TASK") Status.setFlagToday(StatusFlags.FLAG_FARM_TASK_FINISHED)
-        }
 
         override fun query(): JSONObject {
             val response = AntFarmRpcCall.listFarmTask(taskSceneCode)
@@ -4136,8 +4129,9 @@ modelFields.addField(
         }
 
         override fun mapPhase(item: TaskFlowItem): TaskFlowPhase {
+            if (item.status == TaskStatus.FINISHED.name) return TaskFlowPhase.REWARD_READY
             if (taskSceneCode == "ANTFARM_AI_KITCHEN_TASK" &&
-                (item.status == TaskStatus.FINISHED.name || item.raw?.let {
+                (item.raw?.let {
                     getMultiStageAccumulatedAward(it) > 0 && item.status != TaskStatus.RECEIVED.name
                 } == true)) return TaskFlowPhase.REWARD_READY
             return when (item.status) {
@@ -4153,7 +4147,6 @@ modelFields.addField(
                     }
                 }
 
-                TaskStatus.FINISHED.name,
                 TaskStatus.RECEIVED.name,
                 "COMPLETE",
                 "HAS_RECEIVED",
@@ -4287,8 +4280,31 @@ modelFields.addField(
             Log.error(TAG, message)
         }
 
+        override fun blacklistKey(item: TaskFlowItem, action: TaskFlowAction): String =
+            if (action == TaskFlowAction.RECEIVE) "award:${item.id}" else super.blacklistKey(item, action)
+
         override fun receive(item: TaskFlowItem): TaskFlowActionResult {
             val task = requireNotNull(item.raw)
+            if (taskSceneCode == "ANTFARM_FOOD_TASK") {
+                val awardType = task.optString("awardType")
+                if (awardType == "ALLPURPOSE") {
+                    val amount = getMultiStageAccumulatedAward(task)
+                    if (amount <= 0 || !prepareFarmAwardCapacity(amount)) {
+                        return TaskFlowActionResult.defer(DeferredReason.CAPACITY_LIMIT,
+                            message = "饲料奖励容量不足或数量未确认", rpc = "receiveFarmTaskAward")
+                    }
+                } else if (awardType != "CUISINE") {
+                    return TaskFlowActionResult.defer(DeferredReason.PREREQUISITE_PENDING,
+                        message = "奖励类型尚无领取协议：$awardType", rpc = "receiveFarmTaskAward")
+                }
+                val response = JSONObject(AntFarmRpcCall.receiveFarmTaskAward(item.id, awardType))
+                if (!ResChecker.checkRes(TAG, "领取庄园任务奖励失败:", response)) {
+                    return buildFarmTaskFailureResult(response, item.id, item.title, "receiveAward", "receiveFarmTaskAward")
+                }
+                syncAnimalStatus(ownerFarmId)
+                Log.farm("庄园任务奖励[${item.title}]已受理，刷新任务列表")
+                return TaskFlowActionResult.success(refreshAfterAction = true)
+            }
             val count = if (taskSceneCode == "ANTFARM_AI_KITCHEN_TASK") task.getInt("canReceiveAwardCount")
                 else getMultiStageAccumulatedAward(task)
             val response = JSONObject(AntFarmRpcCall.receiveTaskAwardAntFarm(taskSceneCode, item.id, count))
@@ -4759,8 +4775,58 @@ modelFields.addField(
             return true
         }
 
-        Log.farm("饲料容量不足${requiredSpace}g[当前=$foodStock/$foodStockLimit]，等待正常消费后补领")
-        return false
+        if (useFeedToMakeSnack?.value != true || requiredSpace > foodStockLimit ||
+            "makeSnack" in farmAwardNoProgressIds || TaskBlacklist.isTaskInBlacklist(farmTaskBlacklistModule, "makeSnack")) return false
+        try {
+            val userId = UserMap.currentUid
+            val home = JSONObject(AntFarmRpcCall.enterFarm(userId, userId))
+            check(ResChecker.checkRes(TAG, "面包机活动查询失败:", home)) { "面包机活动查询失败 raw=$home" }
+            val machine = home.optJSONObject("dynamicGlobalConfig")?.optJSONObject("snackMachineInfo")
+            if (machine?.optBoolean("enabled") != true) {
+                farmAwardNoProgressIds.add("makeSnack")
+                Log.farm("面包机活动未开放，本轮停止兑换，等待正常消费饲料后补领")
+                return false
+            }
+            val cost = machine.optInt("costFood", 0)
+            check(cost > 0) { "面包机未返回有效饲料用量" }
+            val farm = home.getJSONObject("farmVO")
+            parseSyncAnimalStatusResponse(farm)
+            foodStock = farm.getInt("foodStock")
+            foodStockLimit = farm.getInt("foodStockLimit")
+            val missing = requiredSpace - (foodStockLimit - foodStock)
+            if (missing <= 0) return true
+            val animals = farm.getJSONObject("subFarmVO").getJSONArray("animals")
+            val hireCount = if (shouldHireAnimalNow()) (3 - animals.length()).coerceAtLeast(0) else 0
+            val reserved = hireCount * 50L + if (feedAnimal?.value == true) 180L else 0L
+            val count = (missing.toLong() + cost - 1) / cost
+            if (count * cost > foodStock - reserved) {
+                Log.farm("饲料需保留${reserved}g用于喂食和雇佣，本轮无法腾出${requiredSpace}g奖励空间")
+                return false
+            }
+            TaskExecutionReport.current()?.ensureCurrent()
+            if (ApplicationHookConstants.isOffline()) return false
+            val before = foodStock
+            val result = JSONObject(AntFarmRpcCall.makeSnack(count.toInt()))
+            check(ResChecker.checkRes(TAG, "制作面包失败:", result)) { "制作面包失败 raw=$result" }
+            check(result.optInt("snackCount", -1) == count.toInt() &&
+                result.optInt("foodStock", -1).toLong() == before - count * cost) {
+                "制作面包数量或饲料扣除未确认 raw=$result"
+            }
+            foodStock = result.getInt("foodStock")
+            specialFoodCuisineSnapshot = null
+            Log.farm("制作面包🍞[${result.optString("snackName", "面包")}x$count] 消耗${count * cost}g饲料，剩余${foodStock}g")
+            return foodStockLimit - foodStock >= requiredSpace
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            Log.printStackTrace(TAG, "面包兑换失败:", t)
+            farmAwardNoProgressIds.add("makeSnack")
+            if (!ApplicationHookConstants.isOffline()) {
+                TaskExecutionReport.current()?.ensureCurrent()
+                TaskBlacklist.addToBlacklist(farmTaskBlacklistModule, "makeSnack", "面包兑换")
+                TaskExecutionReport.current()?.recordException()
+            }
+            return false
+        }
     }
 
     private fun confirmFarmTaskAwardProgress(
@@ -4848,11 +4914,9 @@ modelFields.addField(
                 roundSleepMs = 0L, executionState = farmTaskExecutionState).run()
             var doubleCheck: Boolean
             var isFeedFull = false
-            var rounds = 0
             do {
                 if (ApplicationHookConstants.isOffline()) return
                 unreceiveTaskAward = 0
-                rounds++
                 doubleCheck = false
                 val response = AntFarmRpcCall.listFarmTask()
                 // 检查空响应
@@ -4879,7 +4943,8 @@ modelFields.addField(
                         when {
                             entry?.optBoolean("signed") == true -> Status.setFlagToday(StatusFlags.FLAG_FARM_SIGNED)
                             "sign" in farmAwardNoProgressIds -> Unit
-                            awardCount != null && awardCount > 0 && space >= awardCount -> {
+                            awardCount != null && awardCount > 0 &&
+                                (space >= awardCount || prepareFarmAwardCapacity(awardCount)) -> {
                                 if (!farmSign(signList)) farmAwardNoProgressIds.add("sign")
                             }
                             closing && !Status.hasFlagToday(closingFlag) -> {
@@ -4921,10 +4986,6 @@ modelFields.addField(
                         doubleCheck = true
                     }
 
-                    if (unreceivedTasks.isNotEmpty()) {
-                        prepareFarmAwardCapacity()
-                    }
-
                     // 领取前先同步一次食槽状态，避免边界误差
                     syncAnimalStatus(ownerFarmId)
                     val currentFoodStockLeft = foodStockLimit - foodStock
@@ -4943,6 +5004,9 @@ modelFields.addField(
                         val taskId = task.optString("taskId").trim()
                         val awardType = task.optString("awardType")
 
+                        if (awardCount > 0 && awardCount > foodStockLimit - foodStock) {
+                            prepareFarmAwardCapacity(awardCount)
+                        }
                         val foodStockLeft = foodStockLimit - foodStock
                         if (foodStock >= foodStockLimit) {
                             Log.farm("饲料容量已满，标记为容量限制并结束本轮奖励扫描")
@@ -5037,7 +5101,7 @@ modelFields.addField(
                         }
                     }
                 }
-            } while (doubleCheck && !isFeedFull && rounds < 8)
+            } while (doubleCheck && !isFeedFull)
         } catch (e: Exception) {
             if (e is CancellationException || e is InterruptedException) throw e
             if (!ApplicationHookConstants.isOffline()) {
@@ -7367,34 +7431,60 @@ modelFields.addField(
         return String.format(Locale.US, "%.2f", value)
     }
 
-    private fun drawLotteryPlus(lotteryPlusInfo: JSONObject) {
+    internal fun drawLotteryPlus(): Boolean {
+        var taskKey: String? = null
         try {
-            if (!lotteryPlusInfo.has("userSevenDaysGiftsItem")) return
-            val itemId = lotteryPlusInfo.getString("itemId")
-            var userSevenDaysGiftsItem = lotteryPlusInfo.getJSONObject("userSevenDaysGiftsItem")
-            val userEverydayGiftItems = userSevenDaysGiftsItem.getJSONArray("userEverydayGiftItems")
-            for (i in 0..<userEverydayGiftItems.length()) {
-                userSevenDaysGiftsItem = userEverydayGiftItems.getJSONObject(i)
-                if (userSevenDaysGiftsItem.getString("itemId") == itemId) {
-                    if (!userSevenDaysGiftsItem.getBoolean("received")) {
-                        val singleDesc = userSevenDaysGiftsItem.getString("singleDesc")
-                        val awardCount = userSevenDaysGiftsItem.getInt("awardCount")
-                        if (singleDesc.contains("饲料") && awardCount + foodStock > foodStockLimit) {
-                            Log.farm("暂停领取[$awardCount]g饲料，上限为[$foodStockLimit]g"
-                            )
-                            break
-                        }
-                        userSevenDaysGiftsItem = JSONObject(AntFarmRpcCall.drawLotteryPlus())
-                        if ("SUCCESS" == userSevenDaysGiftsItem.getString("memo")) {
-                            Log.farm("惊喜礼包🎁[$singleDesc*$awardCount]")
-                        }
-                    }
-                    break
+            if (ApplicationHookConstants.isOffline()) return false
+            val userId = UserMap.currentUid
+            val home = JSONObject(AntFarmRpcCall.enterFarm(userId, userId))
+            if (!ResChecker.checkRes(TAG, "七日礼包查询失败:", home)) return false
+            val lottery = home.optJSONObject("lotteryPlusInfo") ?: return false
+            val itemId = lottery.getString("itemId")
+            val items = lottery.optJSONObject("userSevenDaysGiftsItem")?.optJSONArray("userEverydayGiftItems") ?: return false
+            val item = (0 until items.length()).mapNotNull { items.optJSONObject(it) }
+                .firstOrNull { it.optString("itemId") == itemId } ?: return false
+            if (item.optBoolean("received")) return false
+            val key = "lotteryPlus:${lottery.getString("activityId")}:$itemId"
+            if (key in farmAwardNoProgressIds || TaskBlacklist.isTaskInBlacklist(farmTaskBlacklistModule, key)) return false
+            val description = item.optString("singleDesc")
+            val amount = item.optInt("awardCount")
+            if (description.contains("饲料") && (amount <= 0 || !prepareFarmAwardCapacity(amount))) return false
+            taskKey = key
+            farmAwardNoProgressIds.add(key)
+            TaskExecutionReport.current()?.ensureCurrent()
+            if (ApplicationHookConstants.isOffline()) return false
+            val response = JSONObject(AntFarmRpcCall.drawLotteryPlus())
+            val receivedItems = response.optJSONObject("lotteryPlusInfo")
+                ?.optJSONObject("userSevenDaysGiftsItem")?.optJSONArray("userEverydayGiftItems")
+            val receivedItem = (0 until (receivedItems?.length() ?: 0)).mapNotNull { receivedItems?.optJSONObject(it) }
+                .firstOrNull { it.optString("itemId") == itemId }
+            if (ResChecker.checkRes(TAG, "七日礼包领取失败:", response) && receivedItem?.optBoolean("received") == true) {
+                Log.farm("惊喜礼包🎁[$description]已领取")
+                specialFoodCuisineSnapshot = null
+                return true
+            }
+            val results = receivedItem?.optJSONArray("bonusResultList")
+            val failures = (0 until (results?.length() ?: 0)).mapNotNull { results?.optJSONObject(it) }
+                .filter { it.opt("success") == false }
+            Log.error(TAG, "七日礼包领取失败 activity=${lottery.optString("activityId")} itemId=$itemId " +
+                "received=${receivedItem?.opt("received")} 发放结果=$failures raw=$response")
+            if (!ApplicationHookConstants.isOffline()) {
+                TaskExecutionReport.current()?.ensureCurrent()
+                TaskExecutionReport.current()?.recordException()
+                if (failures.isEmpty() || failures.any { it.optString("errorCode") != "367" }) {
+                    TaskBlacklist.addToBlacklist(farmTaskBlacklistModule, key, "七日礼包")
                 }
             }
         } catch (t: Throwable) {
-            Log.printStackTrace(TAG, "drawLotteryPlus err:",t)
+            if (t is CancellationException || t is InterruptedException) throw t
+            Log.printStackTrace(TAG, "drawLotteryPlus err:", t)
+            if (!ApplicationHookConstants.isOffline()) {
+                TaskExecutionReport.current()?.ensureCurrent()
+                taskKey?.let { TaskBlacklist.addToBlacklist(farmTaskBlacklistModule, it, "七日礼包") }
+                TaskExecutionReport.current()?.recordException()
+            }
         }
+        return false
     }
 
     /**

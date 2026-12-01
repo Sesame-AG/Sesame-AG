@@ -443,9 +443,6 @@ object StatusFlags {
     /** 今日改分/小游戏是否已完成 */
     const val FLAG_FARM_GAME_FINISHED = "antFarm::farmGameFinished"
 
-    /** 今日饲料任务是否已完成 */
-    const val FLAG_FARM_TASK_FINISHED = "antFarm::farmTaskFinished"
-
     /** 今日多阶段任务是否已完成 */
     const val FLAG_FARM_MULTI_STAGE_TASK_FINISHED = "AntFarm::multiStageTaskFinished"
 

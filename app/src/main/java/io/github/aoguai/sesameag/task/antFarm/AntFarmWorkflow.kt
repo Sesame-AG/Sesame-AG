@@ -70,6 +70,8 @@ internal suspend fun AntFarm.runFarmTaskWorkflow(
         supplementDolls(ownerFarmId)
         tc.countDebug("数字公仔补签")
     }
+    if (drawLotteryPlus()) runFarmResourceWork(includeGames = false)
+    tc.countDebug("七日礼包")
     if (shouldHarvestProduceNow()) {
         Log.farm("有可收取的爱心鸡蛋")
         harvestProduce(ownerFarmId)
@@ -292,6 +294,7 @@ internal suspend fun AntFarm.runFarmFinalizeWorkflow(
     }
     runDueFarmWork()
     runFarmResourceWork(includeGames = false)
+    if (drawLotteryPlus()) runFarmResourceWork(includeGames = false)
     if (!ApplicationHookConstants.isOffline()) {
         refreshFarmStatus("家庭、抽奖、宝箱和兑换后补蛋")
         if (shouldHarvestProduceNow()) harvestProduce(ownerFarmId)
@@ -346,7 +349,9 @@ internal suspend fun AntFarm.runFarmResourceWork(
             break
         }
         if (feedAfterAwards && !isOwnerAnimalSleeping()) {
-            if (feedAnimal?.value == true) handleAutoFeedAnimal()
+            if (feedAnimal?.value == true || useAccelerateTool?.value == true || useBigEaterTool?.value == true) {
+                handleAutoFeedAnimal()
+            }
             if (ApplicationHookConstants.isOffline()) break
             if (shouldHireAnimalNow() && hireResult?.stopCurrentRound != true) {
                 runHireAnimalFeedTaskFlow()
@@ -370,8 +375,11 @@ internal suspend fun AntFarm.runFarmResourceWork(
         progressed = progressed || cooked || AntFarm.foodStock != roundStock
         if (ApplicationHookConstants.isOffline()) break
         aiKitchen.failure?.let { Log.error("AntFarm", "小鸡大厨动作失败:$it") }
-        if (cooked) useDailySpecialFoodIfNeeded()
-        if (!aiKitchenShare.progressed && !cooked && AntFarm.foodStock == roundStock) break
+        val taskProgress = feedAfterAwards && doFarmTask?.value == true && doFarmTasks().progressed
+        if (ApplicationHookConstants.isOffline()) break
+        val consumed = if (cooked || taskProgress || AntFarm.foodStock != roundStock) useDailySpecialFoodIfNeeded() else 0
+        progressed = progressed || taskProgress || consumed > 0
+        if (!aiKitchenShare.progressed && !cooked && !taskProgress && consumed == 0 && AntFarm.foodStock == roundStock) break
     } while (!ApplicationHookConstants.isOffline())
     return progressed || AntFarm.foodStock != stockBefore
 }
