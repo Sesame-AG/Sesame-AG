@@ -263,13 +263,15 @@ object GameCenterPlayRpcCall {
             when {
                 parts.size == 3 && parts[0] == appId -> parts[1]
                 !countedId && parts.size == 2 && parts[0] != appId -> parts[0]
+                taskId.split("@").let { it.size == 4 && it[0] == "UNIFY" && it[2] == appId } ->
+                    GameTask.fromAppId(appId)?.actions?.singleOrNull().orEmpty()
                 else -> ""
             }
         }
         if (action.isBlank()) return null
         val progress = task.optJSONObject("taskProgressVO")
-        val total = progress?.optInt("totalProgress", -1) ?: -1
-        val current = progress?.optInt("currentProgress", -1) ?: -1
+        val total = progress?.optInt("totalProgress", -1) ?: task.optInt("targetProgress", -1)
+        val current = progress?.optInt("currentProgress", -1) ?: task.optInt("currentProgress", -1)
         val remaining = when {
             task.optString("taskStatus") in setOf("FINISHED", "RECEIVED", "COMPLETED") -> 0
             total >= 0 && current >= 0 -> (total - current).coerceAtLeast(0)

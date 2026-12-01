@@ -38,9 +38,10 @@ object NonDurationGameTask {
         val componentScene = descriptor.componentScene
         val supplied = objects.firstOrNull {
             it.optJSONObject("externalGameCenterTaskComponentVO") != null ||
-                it.optJSONObject("ladderTaskComponentVO") != null
+                it.optJSONObject("ladderTaskComponentVO") != null ||
+                it.optJSONObject("gameP2eComponentVO") != null
         }
-        val componentContract = supplied != null || componentScene in setOf("ladder_task", "EXTERNAL_GAME_CENTER_TASK")
+        val componentContract = supplied != null || componentScene in setOf("ladder_task", "EXTERNAL_GAME_CENTER_TASK", "P2E")
         val actions = linkedMapOf<String, Int>()
         for (task in objects) {
             val (action, count) = GameCenterPlayRpcCall.nonDurationAction(task, game.appId) ?: continue
@@ -74,13 +75,20 @@ object NonDurationGameTask {
         val componentKey = when (componentScene) {
             "EXTERNAL_GAME_CENTER_TASK" -> "externalGameCenterTaskComponentVO"
             "ladder_task" -> "ladderTaskComponentVO"
-            else -> if (data?.has("externalGameCenterTaskComponentVO") == true)
-                "externalGameCenterTaskComponentVO" else "ladderTaskComponentVO"
+            "P2E" -> "gameP2eComponentVO"
+            else -> when {
+                data?.has("externalGameCenterTaskComponentVO") == true -> "externalGameCenterTaskComponentVO"
+                data?.has("gameP2eComponentVO") == true -> "gameP2eComponentVO"
+                else -> "ladderTaskComponentVO"
+            }
         }
-        val tasks = data?.optJSONObject(componentKey)?.optJSONArray("mainTaskList")
+        val tasks = data?.optJSONObject(componentKey)?.optJSONArray(
+            if (componentKey == "gameP2eComponentVO") "taskList" else "mainTaskList",
+        )
         val requestedTaskIds = objects.map { it.optString("taskId") }.filter(String::isNotBlank).toSet()
         val matching = (0 until (tasks?.length() ?: 0)).mapNotNull { tasks?.optJSONObject(it) }
-            .filter { it.optString("appId") == game.appId }
+            .filter { it.optString("appId") == game.appId ||
+                componentKey == "gameP2eComponentVO" && it.optString("taskId").split("@").getOrNull(2) == game.appId }
             .mapNotNull { task -> GameCenterPlayRpcCall.nonDurationAction(task, game.appId)?.let { task to it } }
             .filter { (task, action) -> actions.isEmpty() || action.first in actions &&
                 (task.optString("taskId") in requestedTaskIds || componentContract && action.first !in countedActions) }
@@ -141,8 +149,9 @@ object NonDurationGameTask {
         val actions = contract.actions
         val componentTasks = contract.componentTasks
         val componentKey = contract.componentKey
+        val taskListKey = if (componentKey == "gameP2eComponentVO") "taskList" else "mainTaskList"
         val initialTasks = runCatching {
-            JSONObject(contract.raw).optJSONObject("data")?.optJSONObject(componentKey)?.optJSONArray("mainTaskList")
+            JSONObject(contract.raw).optJSONObject("data")?.optJSONObject(componentKey)?.optJSONArray(taskListKey)
         }.getOrNull()
         if (!AccountSessionCoordinator.isCurrentSession(session.userId, session.sessionEpoch) || ApplicationHookConstants.isOffline()) {
             return TaskFlowActionResult.failure(TaskRpcFailureType.BUSINESS_LIMIT,
@@ -170,22 +179,23 @@ object NonDurationGameTask {
                         val actionComplete = if (action in componentTasks && confirmed != true) {
                             val refreshed = GameCenterPlayRpcCall.queryNonDurationTasks(descriptor, actionChannel)
                             val tasks = refreshed.response?.optJSONObject("data")
-                                ?.optJSONObject(componentKey)?.optJSONArray("mainTaskList")
+                                ?.optJSONObject(componentKey)?.optJSONArray(taskListKey)
                             if (!refreshed.accepted || tasks == null) null
                             else {
                                 val matching = (0 until tasks.length()).mapNotNull { tasks.optJSONObject(it) }
-                                    .filter { it.optString("appId") == game.appId &&
-                                        it.optString("taskId") in componentTasks.getValue(action) }
+                                    .filter { it.optString("taskId") in componentTasks.getValue(action) &&
+                                        (it.optString("appId") == game.appId || componentKey == "gameP2eComponentVO") }
                                     .mapNotNull { task -> GameCenterPlayRpcCall.nonDurationAction(task, game.appId)?.let { task to it } }
                                     .filter { it.second.first == action }
                                 if (matching.isEmpty()) null else {
                                     val remaining = if (matching.any { it.second.second < 0 }) -1 else matching.maxOf { it.second.second }
                                     val currentProgressIncreased = matching.any { (task, _) ->
                                         val previous = (0 until (initialTasks?.length() ?: 0)).mapNotNull { initialTasks?.optJSONObject(it) }
-                                            .firstOrNull { it.optString("appId") == game.appId &&
-                                                it.optString("taskId") == task.optString("taskId") }
-                                        val before = previous?.optJSONObject("taskProgressVO")?.optInt("currentProgress", -1) ?: -1
-                                        val after = task.optJSONObject("taskProgressVO")?.optInt("currentProgress", -1) ?: -1
+                                            .firstOrNull { it.optString("taskId") == task.optString("taskId") }
+                                        val before = previous?.optJSONObject("taskProgressVO")?.optInt("currentProgress", -1)
+                                            ?: previous?.optInt("currentProgress", -1) ?: -1
+                                        val after = task.optJSONObject("taskProgressVO")?.optInt("currentProgress", -1)
+                                            ?: task.optInt("currentProgress", -1)
                                         before >= 0 && after > before
                                     }
                                     contractProgressed = contractProgressed || currentProgressIncreased ||

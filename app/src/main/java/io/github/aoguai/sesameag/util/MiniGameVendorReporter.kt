@@ -962,7 +962,9 @@ object MiniGameVendorReporter {
         reportHeaders["x-signature"] = Base64.encodeToString(signature, Base64.NO_WRAP)
         REQUEST.get()!!.reporting = true
         val resp = post("$submitUrl?$query", body, reportHeaders)
-        return JSONObject(resp).optString("code") == "0" || JSONObject(resp).optBoolean("success")
+        val result = JSONObject(resp)
+        return result.optString("code") == "0" || result.optBoolean("success") ||
+            result.length() == 0 && REQUEST.get()!!.httpStatus == 200
     }
 
     /** trueplay（无尽探险队）：biu-ccb 换 token → mGame/login 换 uid → userAction(GET)。 */
