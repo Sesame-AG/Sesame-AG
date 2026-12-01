@@ -124,15 +124,16 @@ internal object MonopolyPatrolWorkflow {
                         }
                         check(prop.optString("propType") == "ROB_ENERGY" &&
                             prop.optString("triggerTiming") == "IMMEDIATE" &&
-                            prop.optString("targetMatchStatus") == "MATCHED") {
+                            prop.optString("targetMatchStatus") in setOf("MATCHED", "NO_TARGET")) {
                             "新巡护道具尚无已支持的生效结果[$eventId] 类型=${prop.optString("propType")} 时机=${prop.optString("triggerTiming")} 匹配=${prop.optString("targetMatchStatus")}"
                         }
                         val propData = prop.getJSONObject("triggerData")
                         val rewardData = reward.getJSONObject("triggerData")
                         val energy = rewardData.getLong("energy")
                         check(energy >= 0L && propData.getLong("energy") == energy &&
-                            propData.getString("targetUserId").isNotBlank() &&
-                            propData.getString("targetUserId") == rewardData.getString("targetUserId")) {
+                            (prop.optString("targetMatchStatus") == "NO_TARGET" ||
+                                propData.optString("targetUserId").isNotBlank() &&
+                                propData.optString("targetUserId") == rewardData.optString("targetUserId"))) {
                             "新巡护道具与奖励结果未对应[$eventId]"
                         }
                         val confirmedUser = confirmation.getJSONObject("userInfo")

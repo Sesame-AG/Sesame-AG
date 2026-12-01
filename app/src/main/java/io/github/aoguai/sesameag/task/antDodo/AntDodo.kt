@@ -297,7 +297,8 @@ class AntDodo : ModelTask() {
             val prefix = "$animalId:"
             var currentCards = (0 until cards.length()).mapNotNull { cards.optJSONObject(it) }
                 .filter { !rewards.containsKey(prefix + it.optString("cardInstanceId")) }
-            if (currentCards.any { !it.has("scratchable") || (it.optBoolean("scratchable") && !it.has("scratched")) }) {
+            if (currentCards.any { !it.optBoolean("scratched") &&
+                    (!it.has("scratchable") || it.optBoolean("scratchable") && !it.has("scratched")) }) {
                 val instanceIds = currentCards.map { it.optString("cardInstanceId") }.toSet()
                 val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
                 if (!ResChecker.checkRes(TAG, "神奇物种新卡状态查询失败：", refreshed)) return false
@@ -308,7 +309,8 @@ class AntDodo : ModelTask() {
                 val refreshedCards = detail?.optJSONArray("cardList")
                 val resolved = (0 until (refreshedCards?.length() ?: 0)).mapNotNull { refreshedCards?.optJSONObject(it) }
                 if (instanceIds.any { id -> id.isBlank() || resolved.none { it.optString("cardInstanceId") == id } } ||
-                    resolved.any { !it.has("scratchable") || (it.optBoolean("scratchable") && !it.has("scratched")) }
+                    resolved.any { !it.optBoolean("scratched") &&
+                        (!it.has("scratchable") || it.optBoolean("scratchable") && !it.has("scratched")) }
                 ) {
                     Log.error(TAG, "神奇物种新卡状态尚未完整返回，保留卡片：$animalId")
                     return false
@@ -345,10 +347,20 @@ class AntDodo : ModelTask() {
                     }
                     return false
                 }
-                rewards[key] = (result.optJSONObject("data")?.opt("energyGram") as? Number)?.toInt() ?: -1
+                val data = result.optJSONObject("data")
+                val energy = (data?.opt("energyGram") as? Number)?.toInt() ?: -1
+                if (data?.optBoolean("scratched") == true) {
+                    card.put("scratched", true)
+                    rewards.remove(key)
+                    Log.dodo("神奇物种🦕[${animal.optString("name")}]已刮1张" +
+                        if (energy >= 0) "，获得${energy}g能量" else "")
+                } else {
+                    rewards[key] = energy
+                }
                 store.put(pendingKey, rewards)
             }
             if (attemptedKeys.isEmpty()) return false
+            if (rewards.keys.none { it.startsWith(prefix) }) return true
             val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
             if (!ResChecker.checkRes(TAG, "神奇物种刮卡状态查询失败：", refreshed)) {
                 if (!ApplicationHookConstants.isOffline()) {

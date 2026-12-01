@@ -2437,13 +2437,20 @@ class AntOcean : ModelTask() {
             submitted: JSONObject?,
         ): Boolean? {
             if (action != TaskFlowAction.RECEIVE) return null
+            val receipt = submitted?.optString("raw")?.let(::parseJSONObject)
+            if (receipt?.optBoolean("provideRightsSuccess") == true && receipt.optInt("incAwardCount") > 0) {
+                return true
+            }
             val refreshed = items.firstOrNull { isSameTask(item, it) } ?: return null
             val before = item.raw?.optString("alreadyReceiveAwardCount")?.toIntOrNull() ?: return null
             val after = refreshed.raw?.optString("alreadyReceiveAwardCount")?.toIntOrNull() ?: return null
-            return after > before
+            return if (after > before) true else null
         }
 
         override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean {
+            val beforeReceived = previous.raw?.optInt("alreadyReceiveAwardCount", -1) ?: -1
+            val afterReceived = current.raw?.optInt("alreadyReceiveAwardCount", -1) ?: -1
+            if (beforeReceived >= 0 && afterReceived > beforeReceived) return true
             val previousTask = previous.raw?.optJSONObject("task") ?: return false
             val currentTask = current.raw?.optJSONObject("task") ?: return false
             return listOf("taskProgress", "rightsTimes").any { field ->
