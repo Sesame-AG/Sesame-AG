@@ -133,6 +133,7 @@ internal object ForestRead {
             }
             // current 是阅读累计进度，不是森林到账；单章不增长不能推翻 updateWel 的成功结果。
             val progress = client.energy()
+            state.put("token", client.token)
             val current = progress.getInt("current")
             val total = progress.getInt("total")
             require(current >= 0 && total > 0) { "森林阅读累计进度无效: $progress" }
@@ -180,6 +181,7 @@ internal object ForestRead {
             if (state.optString("bookId") != bookId) state.remove("nextChapterId")
             state.put("bookId", bookId).put("bookName", book.optString("name", bookId))
             val chapter = client.chapter(bookId, state.optString("nextChapterId"))
+            state.put("token", client.token)
             val chapterId = chapter.getString("id")
             require(chapterId.isNotBlank() && chapter.has("next_id")) { "森林阅读章节结构不完整: $chapter" }
             val started = System.currentTimeMillis()
