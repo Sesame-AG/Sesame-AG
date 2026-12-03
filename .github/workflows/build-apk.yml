@@ -1,0 +1,61 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "构建类型"
+        required: true
+        default: debug
+        type: choice
+        options:
+          - debug
+          - release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Pin Gradle Java Home
+        run: echo "ORG_GRADLE_JAVA_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: |
+          sdkmanager --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+          yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Grant execute permission
+        run: chmod +x gradlew
+
+      - name: Build
+        run: |
+          if [ "${{ inputs.build_type }}" = "release" ]; then
+            TASK=assembleRelease
+          else
+            TASK=assembleDebug
+          fi
+          ./gradlew --no-daemon --stacktrace ":app:${TASK}"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sesame-AG-${{ inputs.build_type }}
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 30
