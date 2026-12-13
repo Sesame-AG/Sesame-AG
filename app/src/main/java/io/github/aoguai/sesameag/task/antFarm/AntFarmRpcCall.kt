@@ -1377,6 +1377,13 @@ object AntFarmRpcCall {
     )
 
     @JvmStatic
+    fun receiveAiKitchenDollReward(seasonId: String): String = requestString(
+        "com.alipay.antfarm.receiveAiKitchenDollReward",
+        JSONArray().put(JSONObject().put("seasonId", seasonId).put("requestType", "RPC")
+            .put("sceneCode", "ANTFARM").put("source", "aikitchen_daily")).toString(),
+    )
+
+    @JvmStatic
     fun getAiKitchenCookbookInfo(seasonId: String, pageNum: Int): String = requestString(
         "com.alipay.antfarm.getAiKitchenCookbookInfo",
         JSONArray().put(JSONObject().put("pageNum", pageNum).put("sortField", "HIGHEST_SCORE_COOK_TIME")

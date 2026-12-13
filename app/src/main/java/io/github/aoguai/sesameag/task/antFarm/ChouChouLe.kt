@@ -11,6 +11,7 @@ import io.github.aoguai.sesameag.task.common.DeferredReason
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
 import io.github.aoguai.sesameag.task.common.TaskFlowAdapter
 import io.github.aoguai.sesameag.task.common.TaskFlowEngine
+import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
 import io.github.aoguai.sesameag.task.common.TaskFlowItem
 import io.github.aoguai.sesameag.task.common.TaskFlowPhase
 import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
@@ -97,6 +98,7 @@ class ChouChouLe {
         var taskStatus: String = "",
         var title: String = "",
         var taskId: String = "",
+        val blacklistKeys: List<String>,
         var innerAction: String = "",
         var rightsTimes: Int = 0,
         var alreadyReceiveStageAwardCount: Int? = null,
@@ -149,14 +151,14 @@ class ChouChouLe {
         val balanceCent: Int?,
     )
 
-    fun run(antFarm: AntFarm) {
+    fun run(antFarm: AntFarm, allowSnackExchange: Boolean = false) {
         if (antFarm.enableChouchoule?.value != true || ApplicationHookConstants.isOffline()) return
         if (!antFarm.farmWorkAttempted.add("draw")) return
-        executeAndSync(antFarm)
+        executeAndSync(antFarm, allowSnackExchange)
     }
 
-    private fun executeAndSync(antFarm: AntFarm) {
-        if (this.chouchoule(useDailyState = true)) {
+    private fun executeAndSync(antFarm: AntFarm, allowSnackExchange: Boolean) {
+        if (this.chouchoule(useDailyState = true, allowSnackExchange = allowSnackExchange)) {
             Status.setFlagToday(StatusFlags.FLAG_FARM_CHOUCHOULE_FINISHED)
             antFarm.syncAnimalStatus(antFarm.ownerFarmId)
             Log.farm("今日抽抽乐已完成")
@@ -171,7 +173,12 @@ class ChouChouLe {
      * 抽抽乐主入口
      * 返回值判断是否真的完成任务，是否全部执行完毕且无剩余（任务已做、奖励已领、抽奖已完）
      */
-    fun chouchoule(useDailyState: Boolean = false): Boolean {
+    fun chouchoule(
+        useDailyState: Boolean = false,
+        allowSnackExchange: Boolean = false,
+        receiveOnly: Boolean = false,
+        sleepPreparation: Boolean = false,
+    ): Boolean {
         var allFinished = true
         try {
             val response = AntFarmRpcCall.queryLoveCabin(UserMap.currentUid)
@@ -192,7 +199,8 @@ class ChouChouLe {
                 Triple("ipDraw", hasIpDraw, "ipDrawMachineActivityId"),
                 Triple("dailyDraw", hasDailyDraw, "dailyDrawMachineActivityId"),
             )) {
-                if (!present || ApplicationHookConstants.isOffline()) continue
+                if (!present) continue
+                if (ApplicationHookConstants.isOffline()) return false
                 val activityId = drawMachineInfo.optString(idKey)
                 if (activityId.isBlank()) {
                     allFinished = false
@@ -200,15 +208,19 @@ class ChouChouLe {
                 }
                 val flag = StatusFlags.FLAG_FARM_CHOUCHOULE_FINISHED + "::$drawType::$activityId::" +
                     java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
-                if (useDailyState && Status.hasFlagToday(flag)) {
+                if (useDailyState && !receiveOnly && Status.hasFlagToday(flag)) {
                     if (drawType == "ipDraw") exchangeIpRewards()
                     continue
                 }
-                val finished = doChouchoule(drawType)
-                if (drawType == "ipDraw" && AntFarm.instance?.farmWorkAttempted?.contains("exchange") != true) {
+                val executionState = if (useDailyState || receiveOnly) AntFarm.instance?.farmTaskExecutionState else null
+                val finished = doChouchoule(
+                    drawType, activityId, allowSnackExchange, receiveOnly, sleepPreparation,
+                    executionState ?: TaskFlowExecutionState(),
+                )
+                if (!receiveOnly && drawType == "ipDraw" && AntFarm.instance?.farmWorkAttempted?.contains("exchange") != true) {
                     exchangeIpRewards()
                 }
-                if (finished && useDailyState) Status.setFlagToday(flag)
+                if (finished && useDailyState && !receiveOnly) Status.setFlagToday(flag)
                 allFinished = allFinished && finished
             }
 
@@ -225,36 +237,49 @@ class ChouChouLe {
      * @param drawType "dailyDraw" 或 "ipDraw"
      * 返回是否该类型已全部完成
      */
-    private fun doChouchoule(drawType: String): Boolean {
+    private fun doChouchoule(
+        drawType: String,
+        activityId: String,
+        allowSnackExchange: Boolean,
+        receiveOnly: Boolean,
+        sleepPreparation: Boolean,
+        executionState: TaskFlowExecutionState,
+    ): Boolean {
         var tasksCompleted = false
         try {
-            runCatching {
-                AntFarmRpcCall.refinedOperation("DRAW_MACHINE", "antfarm_villa", "RPC")
+            if (!receiveOnly) {
+                runCatching {
+                    AntFarmRpcCall.refinedOperation("DRAW_MACHINE", "antfarm_villa", "RPC")
+                }
             }
-            var currentTasks = emptyMap<String, TaskInfo>()
+            var currentTasks = emptyMap<TaskFlowItem, TaskInfo>()
             tasksCompleted = TaskFlowEngine(object : TaskFlowAdapter {
                 override val moduleName = FARM_BLACKLIST_MODULE
                 override val flowName = "抽抽乐[$drawType]"
+                override val stateScope = "$flowName:$activityId"
                 override fun query() = JSONObject(AntFarmRpcCall.chouchouleListFarmTask(drawType))
                 override fun isQuerySuccess(response: JSONObject) =
                     ResChecker.checkRes(TAG, response) && response.optJSONArray("farmTaskList") != null
 
                 override fun extractItems(response: JSONObject): List<TaskFlowItem> {
-                    val tasks = parseTasks(response.getJSONArray("farmTaskList"))
-                    currentTasks = tasks.associateBy { it.taskId }
-                    return tasks.map { task ->
-                        TaskFlowItem(
-                            id = task.taskId, title = task.title, status = task.taskStatus,
+                    val list = response.getJSONArray("farmTaskList")
+                    currentTasks = parseTasks(list).mapIndexed { index, task ->
+                        val item = TaskFlowItem(
+                            id = list.getJSONObject(index).optString("taskId").ifBlank { task.taskId },
+                            title = task.title, status = task.taskStatus,
                             type = task.innerAction, current = task.rightsTimes, limit = task.rightsTimesLimit,
-                            progress = "${task.rightsTimes}:${task.alreadyReceiveStageAwardCount}:${task.awardCount}",
+                            blacklistKeys = task.blacklistKeys,
+                            progress = task.alreadyReceiveStageAwardCount?.toString().orEmpty(),
                         )
-                    }
+                        item to task
+                    }.toMap()
+                    return currentTasks.keys.toList()
                 }
 
                 override fun mapPhase(item: TaskFlowItem) = when (item.status) {
                     "FINISHED" -> TaskFlowPhase.REWARD_READY
-                    "TODO" -> when {
-                        currentTasks[item.id]?.let { task ->
+                    "TODO" -> if (receiveOnly) TaskFlowPhase.BUSINESS_ACTION else when {
+                        currentTasks[item]?.let { task ->
                             task.taskMode == "TRIGGER" && task.categorizationSecondLevel == "Game" &&
                                 task.categorizationThirdLevel == "IAP"
                         } == true -> TaskFlowPhase.BUSINESS_ACTION
@@ -266,18 +291,27 @@ class ChouChouLe {
                     else -> TaskFlowPhase.UNKNOWN
                 }
 
-                override fun isBlacklisted(item: TaskFlowItem) =
-                    currentTasks[item.id]?.let(::isBlacklistedTask) == true
+                override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean {
+                    if (previous.status != "FINISHED") {
+                        return previous.current != null && current.current != null && current.current > previous.current
+                    }
+                    val before = previous.progress.toIntOrNull() ?: return false
+                    return (current.progress.toIntOrNull() ?: return false) > before
+                }
+
+                override fun shouldSkip(item: TaskFlowItem) = receiveOnly && item.status != "FINISHED"
+
+                override fun isUnresolvedWhenSkipped(item: TaskFlowItem) = item.status != "RECEIVED"
 
                 override fun complete(item: TaskFlowItem): TaskFlowActionResult =
-                    doChouTask(drawType, currentTasks.getValue(item.id))
+                    doChouTask(drawType, currentTasks.getValue(item))
 
                 override fun receive(item: TaskFlowItem): TaskFlowActionResult =
-                    receiveTaskAward(drawType, currentTasks.getValue(item.id))
+                    receiveTaskAward(drawType, currentTasks.getValue(item), allowSnackExchange, sleepPreparation)
 
                 override fun logInfo(message: String) = Log.farm(message)
                 override fun logError(message: String) = Log.error(TAG, message)
-            }, roundSleepMs = 255L).run().completed
+            }, roundSleepMs = 255L, executionState = executionState).run().completed
         } catch (t: Throwable) {
             val taskName = if (drawType == "ipDraw") "IP抽抽乐" else "日常抽抽乐"
             Log.printStackTrace("doChouchoule err:", t)
@@ -289,6 +323,8 @@ class ChouChouLe {
             Log.farm("${taskName}任务流后检测到离线，跳过抽奖并保留后续重试")
             return false
         }
+
+        if (receiveOnly) return tasksCompleted
 
         // 执行抽奖
         val drawSuccess =
@@ -317,7 +353,7 @@ class ChouChouLe {
                     TaskStatus.FINISHED.name -> return false
                     TaskStatus.TODO.name -> {
                         if (task.getRemainingTimes() > 0 &&
-                            !isBlacklistedTask(task)
+                            task.blacklistKeys.none { TaskBlacklist.isTaskInBlacklist(FARM_BLACKLIST_MODULE, it) }
                         ) {
                             return false
                         }
@@ -366,17 +402,6 @@ class ChouChouLe {
         }
     }
 
-    private fun isBlacklistedTask(task: TaskInfo): Boolean =
-        listOf(
-            task.innerAction
-                .takeIf { it.isNotBlank() }
-                ?.let { "innerAction:$it" }
-                .orEmpty(),
-            task.innerAction,
-            task.taskId,
-        ).filter { it.isNotBlank() }
-            .any { TaskBlacklist.isTaskInBlacklist(FARM_BLACKLIST_MODULE, it) }
-
     private fun extractDrawTimes(jo: JSONObject): Int = jo.optInt("drawTimes", -1)
 
     /**
@@ -387,6 +412,9 @@ class ChouChouLe {
         val list = ArrayList<TaskInfo>()
         for (i in 0 until array.length()) {
             val item = array.getJSONObject(i)
+            val taskId = item.optString("taskId")
+            val bizKey = item.optString("bizKey")
+            val innerAction = item.optString("innerAction")
             val reportedRightsTimes =
                 listOf(
                     item.optInt("rightsTimes", -1),
@@ -396,8 +424,16 @@ class ChouChouLe {
                 TaskInfo(
                     taskStatus = item.getString("taskStatus"),
                     title = item.optString("title"),
-                    taskId = item.optString("bizKey").ifBlank { item.optString("taskId") },
-                    innerAction = item.optString("innerAction"),
+                    taskId = bizKey.ifBlank { taskId },
+                    blacklistKeys = buildList {
+                        if (taskId.isNotBlank()) add(taskId)
+                        if (bizKey.isNotBlank() && bizKey != taskId) add(bizKey)
+                        if (innerAction.isNotBlank()) {
+                            add("innerAction:$innerAction")
+                            add(innerAction)
+                        }
+                    },
+                    innerAction = innerAction,
                     rightsTimes = reportedRightsTimes ?: 0,
                     alreadyReceiveStageAwardCount =
                         item.optInt("alreadyReceiveStageAwardCount")
@@ -527,6 +563,8 @@ class ChouChouLe {
     private fun receiveTaskAward(
         drawType: String,
         task: TaskInfo,
+        allowSnackExchange: Boolean,
+        sleepPreparation: Boolean,
     ): TaskFlowActionResult {
         if (task.taskId.isBlank()) return TaskFlowActionResult.failure(
             TaskRpcFailureType.NON_RETRYABLE_INVALID, message = "抽抽乐奖励缺少 taskId",
@@ -535,13 +573,15 @@ class ChouChouLe {
         val farm = AntFarm.instance ?: return TaskFlowActionResult.failure(
             TaskRpcFailureType.RETRYABLE_RPC, message = "庄园实例未就绪", stopCurrentRound = true,
         )
-        if (task.awardType == "ALLPURPOSE" && !farm.prepareFarmAwardCapacity(task.awardCount)) {
+        if (task.awardType == "ALLPURPOSE" && !farm.prepareFarmAwardCapacity(
+                task.awardCount, allowSnackExchange, sleepPreparation,
+            )
+        ) {
             return TaskFlowActionResult.defer(DeferredReason.CAPACITY_LIMIT, message = "饲料容量不足，保留后续领取")
         }
         val response = JSONObject(AntFarmRpcCall.chouchouleReceiveFarmTaskAward(drawType, task.taskId, task.awardType))
-        if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success()
+        if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success(progressChanged = false)
         return farm.buildFarmTaskFailureResult(response, task.taskId, task.title, "领奖", "receiveFarmTaskAward")
-            .copy(refreshAfterAction = true)
     }
 
     /**

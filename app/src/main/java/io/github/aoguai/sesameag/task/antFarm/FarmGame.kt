@@ -10,7 +10,6 @@ import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
 import io.github.aoguai.sesameag.task.common.TaskFlowAdapter
 import io.github.aoguai.sesameag.task.common.TaskFlowEngine
 import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
-import io.github.aoguai.sesameag.task.common.TaskFlowRunResult
 import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.task.common.TaskFlowAction
@@ -76,18 +75,38 @@ object FarmGame {
     /**
      * 外部入口：处理游戏改分逻辑
      */
-    suspend fun run(antFarm: AntFarm) {
+    suspend fun run(
+        antFarm: AntFarm,
+        allowSnackExchange: Boolean = false,
+        receiveOnly: Boolean = false,
+        sleepPreparation: Boolean = false,
+    ) {
+        if (antFarm.recordFarmGame?.value != true || ApplicationHookConstants.isOffline()) return
+        if (receiveOnly) {
+            handleGameTasks(
+                GameType.flyGame, allowSnackExchange, antFarm.farmTaskExecutionState,
+                receiveOnly = true, sleepPreparation = sleepPreparation,
+            )
+            if (!ApplicationHookConstants.isOffline()) {
+                handleGameTasks(
+                    GameType.hitGame, allowSnackExchange, antFarm.farmTaskExecutionState,
+                    receiveOnly = true, sleepPreparation = sleepPreparation,
+                )
+            }
+            return
+        }
         if (Status.hasFlagToday(StatusFlags.FLAG_FARM_GAME_FINISHED)) {
             Log.farm("今日庄园游戏改分已完成")
             return
         }
-
-        if (antFarm.recordFarmGame?.value != true || ApplicationHookConstants.isOffline()) return
         antFarm.syncAnimalStatus(antFarm.ownerFarmId)
-        playAllFarmGames()
+        playAllFarmGames(allowSnackExchange, antFarm.farmTaskExecutionState)
     }
 
-    suspend fun playAllFarmGames() {
+    suspend fun playAllFarmGames(
+        allowSnackExchange: Boolean,
+        executionState: TaskFlowExecutionState = TaskFlowExecutionState(),
+    ) {
         val results = listOf(
             GameType.flyGame,
             GameType.hitGame,
@@ -95,7 +114,7 @@ object FarmGame {
             GameType.jumpGame,
         ).map { gameType ->
             if (ApplicationHookConstants.isOffline()) return
-            recordFarmGame(gameType)
+            recordFarmGame(gameType, allowSnackExchange, executionState)
         }
         if (FarmGameCompletion.UNCONFIRMED in results) {
             Log.error(TAG, "庄园游戏本轮未形成完整确认状态，保留下一轮重试")
@@ -109,7 +128,11 @@ object FarmGame {
         Log.farm("今日庄园游戏改分已完成")
     }
 
-    private suspend fun recordFarmGame(gameType: GameType): FarmGameCompletion {
+    private suspend fun recordFarmGame(
+        gameType: GameType,
+        allowSnackExchange: Boolean,
+        executionState: TaskFlowExecutionState,
+    ): FarmGameCompletion {
         try {
             if (gameType == GameType.starGame || gameType == GameType.jumpGame) {
                 return recordLevelAwardGameOnce(gameType)
@@ -135,7 +158,9 @@ object FarmGame {
                 if (remainingCount > 0) {
                     if (ApplicationHookConstants.isOffline()) return FarmGameCompletion.UNCONFIRMED
                     // 飞行赛的请求分数为4500..7450，按score / 50发放饲料。
-                    if (gameType == GameType.flyGame && AntFarm.instance?.prepareFarmAwardCapacity(149) != true) {
+                    if (gameType == GameType.flyGame && AntFarm.instance?.prepareFarmAwardCapacity(
+                            149, allowSnackExchange,
+                        ) != true) {
                         Log.farm("飞行赛待办：不足149g单局空间，其他小游戏继续执行")
                         return FarmGameCompletion.BUSINESS_LIMIT
                     }
@@ -161,7 +186,7 @@ object FarmGame {
                     return if (taskHandling == GameTaskHandlingResult.UNCONFIRMED) FarmGameCompletion.UNCONFIRMED
                         else FarmGameCompletion.CONFIRMED_TERMINAL
                 }
-                taskHandling = handleGameTasks(gameType)
+                taskHandling = handleGameTasks(gameType, allowSnackExchange, executionState)
                 if (ApplicationHookConstants.isOffline()) return FarmGameCompletion.UNCONFIRMED
                 val afterTasks = queryFarmGameSnapshot(gameType) ?: return FarmGameCompletion.UNCONFIRMED
                 if ((afterTasks.remainingGameCount ?: -1) > 0) continue
@@ -275,7 +300,13 @@ object FarmGame {
         return award.toString()
     }
 
-    private suspend fun handleGameTasks(gameType: GameType): GameTaskHandlingResult {
+    private suspend fun handleGameTasks(
+        gameType: GameType,
+        allowSnackExchange: Boolean,
+        executionState: TaskFlowExecutionState,
+        receiveOnly: Boolean = false,
+        sleepPreparation: Boolean = false,
+    ): GameTaskHandlingResult {
         if (gameType != GameType.flyGame && gameType != GameType.hitGame) {
             return GameTaskHandlingResult.NO_PENDING_TASK
         }
@@ -304,14 +335,27 @@ object FarmGame {
                 item.id.isBlank() -> TaskFlowPhase.UNKNOWN
                 item.status == "FINISHED" -> TaskFlowPhase.REWARD_READY
                 item.status == "RECEIVED" -> TaskFlowPhase.TERMINAL
+                receiveOnly && item.status == "TODO" -> TaskFlowPhase.BUSINESS_ACTION
                 item.status == "TODO" && item.type.isNotBlank() -> TaskFlowPhase.READY_TO_COMPLETE
                 else -> TaskFlowPhase.UNKNOWN
             }
+            override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean {
+                if (previous.status != "FINISHED") {
+                    return previous.current != null && current.current != null && current.current > previous.current
+                }
+                val before = previous.raw?.optInt("alreadyReceiveStageAwardCount", -1) ?: -1
+                return before >= 0 && (current.raw?.optInt("alreadyReceiveStageAwardCount", -1) ?: -1) > before
+            }
+
+            override fun shouldSkip(item: TaskFlowItem) = receiveOnly && item.status == "TODO"
+
+            override fun isUnresolvedWhenSkipped(item: TaskFlowItem) = receiveOnly && item.status == "TODO"
+
             override fun complete(item: TaskFlowItem): TaskFlowActionResult {
                 val response = JSONObject(AntFarmRpcCall.finishTask(
                     item.type, "ANTFARM_GAME_TIMES_TASK", "${item.type}_${System.currentTimeMillis()}",
                 ))
-                if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success()
+                if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success(progressChanged = false)
                 return TaskFlowActionResult.failure(
                     AntFarm.instance?.classifyFarmRpcFailure(response) ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
                     code = response.optString("resultCode"), message = response.optString("memo"),
@@ -322,19 +366,21 @@ object FarmGame {
                 val task = item.raw!!
                 val awardType = task.optString("awardType")
                 if (awardType == "ALLPURPOSE" &&
-                    AntFarm.instance?.prepareFarmAwardCapacity(task.optInt("awardCount")) != true
+                    AntFarm.instance?.prepareFarmAwardCapacity(
+                        task.optInt("awardCount"), allowSnackExchange, sleepPreparation,
+                    ) != true
                 ) return TaskFlowActionResult.defer(DeferredReason.CAPACITY_LIMIT, message = "饲料容量不足")
                 val response = JSONObject(AntFarmRpcCall.receiveFarmTaskAward(item.id, awardType))
-                if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success()
+                if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success(progressChanged = false)
                 return TaskFlowActionResult.failure(
                     AntFarm.instance?.classifyFarmRpcFailure(response) ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
                     code = response.optString("resultCode"), message = response.optString("memo"),
                     raw = response.toString(), rpc = "receiveFarmTaskAward", continueCurrentRoundOnFailure = true,
-                ).copy(refreshAfterAction = true)
+                )
             }
             override fun logInfo(message: String) = Log.farm(message)
             override fun logError(message: String) = Log.error(TAG, message)
-        }, roundSleepMs = 255L).run()
+        }, roundSleepMs = 255L, executionState = executionState).run()
         return when {
             !result.completed -> GameTaskHandlingResult.UNCONFIRMED
             result.progressChanged -> GameTaskHandlingResult.CONFIRMED_PROGRESS
@@ -372,297 +418,152 @@ object FarmGame {
     }
 
     internal suspend fun drawGameCenterAward() {
-        val session = AccountSessionCoordinator.currentSession() ?: return
-        val identity = AccountSessionIdentity(session.userId, session.sessionEpoch)
-        AccountSessionCoordinator.withCurrentSession(identity) {
-            UserDataStoreManager.getInstance(session.userId)?.remove("farmGameCenterAttempts")
-        }
-        val day = System.currentTimeMillis()
-        val module = "蚂蚁庄园"
-        val drawKey = "gameCenter:draw"
-        val failures = mutableSetOf<String>()
-        var pending: Pair<GameCenterPlayRpcCall.DeliveryBenefitCandidate, TaskFlowActionResult>? = null
-        var beforeGameQuota = -1
-        var totalParadiseCoins = 0 // 🚀 统计总共获得的乐园币
-        val attemptedCandidates = mutableSetOf<String>()
-        var drawBlocked = drawKey in TaskBlacklist.getBlacklist(module)
-        var previousDrawRights: Int? = null
+        var totalParadiseCoins = 0
         try {
             runCatching {
                 val warmup = JSONObject(AntFarmRpcCall.refinedOperation("ENTERSELFWITHOUTPOP"))
                 if (!warmup.optBoolean("success", false) && warmup.optString("resultCode") != "100") {
-                    Log.farm("庄园游戏中心预热失败，继续尝试查询游戏列表")
+                    Log.farm("庄园游戏中心预热失败，继续查询游戏列表")
                 }
             }
-            while (true) {
-                if (ApplicationHookConstants.isOffline() ||
-                    !AccountSessionCoordinator.isCurrentSession(session.userId, session.sessionEpoch) ||
-                    !TimeUtil.isSameDay(day, System.currentTimeMillis())) break
-                val response = AntFarmRpcCall.queryGameList()
-                val responseJo = JSONObject(response)
-                val jo = responseJo.optJSONObject("resData") ?: responseJo
+            val optionalActions = TaskFlowExecutionState()
+            receiveLeyuanLimitedBenefitAwards(optionalActions)
+            TaskFlowEngine(object : TaskFlowAdapter {
+                override val moduleName = "蚂蚁庄园"
+                override val flowName = "庄园乐园"
+                override val continueCurrentRoundOnRetryableFailure = true
+                private var rights: JSONObject? = null
+                private var candidates = emptyList<GameCenterPlayRpcCall.DeliveryBenefitCandidate>()
 
-                if (!jo.optBoolean("success", responseJo.optBoolean("success"))) {
-                    Log.error(TAG, "庄园乐园列表查询失败: $responseJo")
-                    failures += "query"
-                    break
+                override fun query(): JSONObject {
+                    val response = JSONObject(AntFarmRpcCall.queryGameList())
+                    val data = response.optJSONObject("resData") ?: response
+                    if (!data.has("success")) data.put("success", response.optBoolean("success"))
+                    return data
                 }
 
-                val currentRights =
-                    findFirstObjectByKey(jo, "gameCenterDrawRights")
-                        ?: findFirstObjectByKey(jo, "gameDrawAwardActivity")
-                        ?: findFirstObjectByKey(jo, "gameEntryInfo")
-                if (currentRights == null) {
-                    Log.farm("未找到开宝箱权益，继续独立游戏")
-                }
+                override fun isQuerySuccess(response: JSONObject) = response.optBoolean("success")
+                override fun isQueryComplete(response: JSONObject): Boolean =
+                    candidates.isNotEmpty() || response.optJSONArray("gameThemeList") != null
 
-                // Draw at most one server-bounded batch, then re-read authoritative rights.
-                val quotaCanUse =
-                    currentRights?.optInt(
-                        "quotaCanUse",
-                        currentRights.optInt("canUseTimes", currentRights.optInt("drawRightsTimes", -1)),
-                    ) ?: -1
-                if (previousDrawRights != null && (quotaCanUse < 0 || quotaCanUse >= previousDrawRights)) {
-                    drawBlocked = true
-                    failures += drawKey
-                    Log.error(TAG, "宝箱提交后权益未确认减少，今日停止开箱")
-                    AccountSessionCoordinator.withCurrentSession(identity) {
-                        TaskBlacklist.addToBlacklist(module, drawKey, "庄园乐园开宝箱")
-                    }
-                }
-                previousDrawRights = null
-                pending?.let { (candidate, result) ->
-                    val current = GameCenterPlayRpcCall.collectDeliveryBenefitCandidates(jo).firstOrNull { it.key == candidate.key }
-                    val confirmed = result.progressChanged || beforeGameQuota >= 0 && quotaCanUse > beforeGameQuota ||
-                        current != null && (current.rightTimes > candidate.rightTimes ||
-                            current.taskStatus != candidate.taskStatus && current.taskStatus in setOf("FINISHED", "RECEIVED"))
-                    if (!confirmed) {
-                        val key = "gameCenter:${candidate.key}"
-                        failures += key
-                        Log.error(TAG, "庄园乐园动作回查未确认[taskId=${candidate.taskId}] raw=${result.raw}")
-                        AccountSessionCoordinator.withCurrentSession(identity) {
-                            TaskBlacklist.addToBlacklist(module, key, candidate.title)
+                override fun extractItems(response: JSONObject): List<TaskFlowItem> {
+                    rights = findFirstObjectByKey(response, "gameCenterDrawRights")
+                        ?: findFirstObjectByKey(response, "gameDrawAwardActivity")
+                        ?: findFirstObjectByKey(response, "gameEntryInfo")
+                    val quota = rights?.optInt("quotaCanUse", rights?.optInt("canUseTimes", rights?.optInt("drawRightsTimes", -1) ?: -1) ?: -1) ?: -1
+                    val used = rights?.optInt("usedQuota", rights?.optInt("usedTimes", 0) ?: 0) ?: 0
+                    val limit = rights?.optInt("quotaLimit", rights?.optInt("limit", 0) ?: 0) ?: 0
+                    candidates = GameCenterPlayRpcCall.collectDeliveryBenefitCandidates(response)
+                    return buildList {
+                        for (candidate in candidates) add(TaskFlowItem(
+                            id = candidate.key, title = candidate.title,
+                            status = if (candidate.hasPendingReward) "TODO" else "DONE",
+                            raw = candidate.rawBenefit, current = candidate.rightTimes, limit = candidate.rightTimesLimit,
+                            progress = candidate.snapshotKey,
+                            blacklistKeys = listOf("gameCenter:${candidate.key}"),
+                        ))
+                        if (rights != null && quota >= 0 && used >= 0) {
+                            add(TaskFlowItem(
+                                id = "draw", title = "庄园乐园开宝箱",
+                                status = if (quota > 0 && (limit <= 0 || used < limit)) "TODO" else "DONE",
+                                raw = rights, current = used, progress = quota.toString(), blacklistKeys = listOf("gameCenter:draw"),
+                            ))
                         }
                     }
-                    pending = null
-                }
-                if (quotaCanUse > 0 && !drawBlocked) {
-                    val batchDrawCount = quotaCanUse.coerceAtMost(10)
-                    Log.farm("当前有 $quotaCanUse 个宝箱待开启，本次提交 $batchDrawCount 个")
-                    val raw = try {
-                        AntFarmRpcCall.drawGameCenterAward(batchDrawCount)
-                    } catch (e: Exception) {
-                        if (e is CancellationException || e is InterruptedException) throw e
-                        Log.printStackTrace(TAG, "庄园乐园开宝箱调用失败", e)
-                        ""
-                    }
-                    val drawResponse = runCatching { JSONObject(raw) }.getOrNull()
-                    val drawRes = drawResponse?.optJSONObject("resData") ?: drawResponse
-                    if (drawResponse != null && drawRes?.optBoolean("success", drawResponse.optBoolean("success")) == true) {
-                        previousDrawRights = quotaCanUse
-                        val accepted = requireNotNull(drawRes)
-                        val awardList =
-                            findFirstArrayByKey(accepted, "gameCenterDrawAwardList")
-                                ?: findFirstArrayByKey(accepted, "drawAwardList")
-                        val awardStrings = mutableListOf<String>()
-                        if (awardList != null) {
-                            for (i in 0 until awardList.length()) {
-                                val item = awardList.getJSONObject(i)
-                                val awardName = item.optString("awardName")
-                                val awardCount = item.optInt("awardCount")
-                                awardStrings.add("$awardName*$awardCount")
-                                if (awardName.contains("乐园币")) {
-                                    totalParadiseCoins += awardCount
-                                }
-                            }
-                        }
-                        Log.farm("庄园小鸡🎁[获得奖品: ${awardStrings.joinToString(",")}]")
-                        continue
-                    }
-                    val desc = drawRes?.optString("desc").orEmpty()
-                        .ifBlank { drawRes?.optString("resultDesc").orEmpty() }
-                        .ifBlank { drawResponse?.optString("desc").orEmpty() }
-                    if (isDrawQuotaExhausted(desc)) {
-                        Log.farm("开宝箱权益已用完: $desc")
-                    } else if (!ApplicationHookConstants.isOffline()) {
-                        failures += drawKey
-                        Log.error(TAG, "庄园乐园开宝箱失败 raw=$raw")
-                        AccountSessionCoordinator.withCurrentSession(identity) {
-                            TaskBlacklist.addToBlacklist(module, drawKey, "庄园乐园开宝箱")
-                        }
-                    }
-                    drawBlocked = true
                 }
 
-                // Game rewards are independent from draw quota. A full draw quota only ends draw.
-                val limit = currentRights?.optInt("quotaLimit", currentRights.optInt("limit")) ?: 0
-                val used = currentRights?.optInt("usedQuota", currentRights.optInt("usedTimes")) ?: 0
-                val remainingDraws = if (drawBlocked || quotaCanUse < 0) 0 else (limit - used - quotaCanUse).coerceAtLeast(0)
-                val blacklist = TaskBlacklist.getBlacklist(module)
-                val candidates = buildFarmGameCenterCandidates(jo, remainingDraws)
-                    .filterNot { "gameCenter:${it.key}" in blacklist || "gameCenter:${it.key}" in failures }
-                val action = advanceFarmGameCenterCandidate(candidates, attemptedCandidates, quotaCanUse) ?: break
-                val (candidate, result) = action
-                if (ApplicationHookConstants.isOffline()) break
-                val key = "gameCenter:${candidate.key}"
-                when {
-                    result.failureType != null -> {
-                        failures += key
-                        Log.error(TAG, "庄园游戏执行失败[taskId=${candidate.taskId}] code=${result.code} ${result.message} raw=${result.raw}")
-                        AccountSessionCoordinator.withCurrentSession(identity) {
-                            TaskBlacklist.addToBlacklist(module, key, candidate.title)
-                        }
-                    }
-                    result.deferredReason == DeferredReason.STATE_CONFIRMATION && result.submissionStarted != false -> {
-                        pending = action
-                        beforeGameQuota = quotaCanUse
-                    }
-                }
-                if (result.stopCurrentRound && pending == null) break
-            }
-            if (!ApplicationHookConstants.isOffline()) receiveLeyuanLimitedBenefitAwards()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw e
-        } catch (t: Throwable) {
-            failures += "query"
-            Log.printStackTrace(AntFarm.TAG, "drawGameCenterAward 流程异常", t)
-        }
-        if (!ApplicationHookConstants.isOffline() &&
-            AccountSessionCoordinator.isCurrentSession(session.userId, session.sessionEpoch) &&
-            TimeUtil.isSameDay(day, System.currentTimeMillis())
-        ) {
-            AccountSessionCoordinator.withCurrentSession(identity) {
-                if (previousDrawRights != null) {
-                    failures += drawKey
-                    TaskBlacklist.addToBlacklist(module, drawKey, "庄园乐园开宝箱")
-                }
-                pending?.let { (candidate, _) ->
-                    val key = "gameCenter:${candidate.key}"
-                    failures += key
-                    TaskBlacklist.addToBlacklist(module, key, candidate.title)
-                }
-            }
-            if (failures.isNotEmpty()) {
-                TaskExecutionReport.current()?.recordFlow(TaskFlowExecutionState(), module, "庄园乐园",
-                    TaskFlowRunResult(false, false, false, 1, failureCount = failures.size))
-            }
-        }
-        if (totalParadiseCoins > 0) {
-            Log.farm("庄园小鸡🎁[本次任务总计获得乐园币: $totalParadiseCoins]")
-        }
-    }
+                override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean =
+                    previous.current != null && current.current != null && current.current > previous.current
 
-    private fun buildFarmGameCenterCandidates(
-        queryResponse: JSONObject,
-        remainingDraws: Int,
-    ): List<GameCenterPlayRpcCall.DeliveryBenefitCandidate> =
-        GameCenterPlayRpcCall.collectDeliveryBenefitCandidates(queryResponse)
-            .filter { candidate ->
-                candidate.hasPendingReward ||
-                    (remainingDraws > 0 && farmGameCenterDecision(candidate).action in setOf(
+                override fun isPendingActionResolved(
+                    item: TaskFlowItem,
+                    action: TaskFlowAction,
+                    response: JSONObject,
+                    items: List<TaskFlowItem>,
+                    submitted: JSONObject?,
+                ): Boolean? {
+                    val updated = items.firstOrNull { it.id == item.id } ?: return false
+                    return hasProgress(item, updated) ||
+                        item.id == "draw" && updated.progress.toInt() < item.progress.toInt()
+                }
+
+                override fun blacklistKey(item: TaskFlowItem, action: TaskFlowAction) = "gameCenter:${item.id}"
+
+                override fun mapPhase(item: TaskFlowItem): TaskFlowPhase {
+                    if (item.status == "DONE") return TaskFlowPhase.TERMINAL
+                    if (item.id == "draw") return TaskFlowPhase.READY_TO_COMPLETE
+                    val candidate = candidates.firstOrNull { it.key == item.id } ?: return TaskFlowPhase.UNKNOWN
+                    return when (GameCenterPlayRpcCall.resolveTaskAction(candidate.rawBenefit, candidate.rawGame).action) {
                         GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT,
                         GameCenterPlayRpcCall.TaskAction.DURATION_ONLY,
-                    ))
-            }
+                        GameCenterPlayRpcCall.TaskAction.CLICK_THEN_DURATION,
+                        GameCenterPlayRpcCall.TaskAction.EXTERNAL_BROWSE -> TaskFlowPhase.READY_TO_COMPLETE
+                        else -> TaskFlowPhase.BUSINESS_ACTION
+                    }
+                }
 
-    private fun farmGameCenterDecision(
-        candidate: GameCenterPlayRpcCall.DeliveryBenefitCandidate,
-    ): GameCenterPlayRpcCall.TaskActionDecision =
-        GameCenterPlayRpcCall.resolveTaskAction(candidate.rawBenefit, candidate.rawGame)
-
-    private suspend fun advanceFarmGameCenterCandidate(
-        candidates: List<GameCenterPlayRpcCall.DeliveryBenefitCandidate>,
-        attemptedCandidates: MutableSet<String>,
-        beforeQuota: Int,
-    ): Pair<GameCenterPlayRpcCall.DeliveryBenefitCandidate, TaskFlowActionResult>? {
-        val candidate = candidates.firstOrNull { item ->
-            "${item.key}|${item.snapshotKey}" !in attemptedCandidates &&
-                farmGameCenterDecision(item).action != GameCenterPlayRpcCall.TaskAction.DEFERRED
-        } ?: return null
-        attemptedCandidates += "${candidate.key}|${candidate.snapshotKey}"
-        val decision = farmGameCenterDecision(candidate)
-        Log.farm(
-            "庄园乐园候选[${candidate.title}] " +
-                GameCenterPlayRpcCall.auditDetail(
-                    decision,
-                    candidate.taskId,
-                    candidate.appId,
-                    "ANTFARM",
-                    candidate.rightTimes,
-                    candidate.rightTimesLimit,
-                ),
-        )
-        val result = try {
-            when (decision.action) {
-                GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT -> {
-                    NonDurationGameTask.advance(
-                        requireNotNull(decision.mappedTask), candidate.rawBenefit, candidate.rawGame,
-                        channel = GameTask.Farm_ddply.channel,
-                        detail = "taskId=${candidate.taskId} sceneCode=ANTFARM", logger = Log::farm,
-                        confirmProgress = {
-                            val response = JSONObject(AntFarmRpcCall.queryGameList())
-                            val data = response.optJSONObject("resData") ?: response
-                            if (!data.optBoolean("success", response.optBoolean("success"))) {
-                                Log.error(TAG, "庄园游戏上报后列表查询失败:$response")
-                                null
-                            } else {
-                                val current = GameCenterPlayRpcCall.collectDeliveryBenefitCandidates(data)
-                                    .firstOrNull { it.key == candidate.key }
-                                val rights = findFirstObjectByKey(data, "gameCenterDrawRights")
-                                    ?: findFirstObjectByKey(data, "gameDrawAwardActivity")
-                                    ?: findFirstObjectByKey(data, "gameEntryInfo")
-                                val quota = rights?.optInt("quotaCanUse",
-                                    rights.optInt("canUseTimes", rights.optInt("drawRightsTimes", -1))) ?: -1
-                                when {
-                                    beforeQuota >= 0 && quota > beforeQuota -> true
-                                    current == null -> {
-                                        Log.error(TAG, "庄园游戏候选消失且权益未确认增加[${candidate.key}]")
-                                        null
-                                    }
-                                    current.rightTimes > candidate.rightTimes ||
-                                        current.taskStatus != candidate.taskStatus &&
-                                        current.taskStatus in setOf("FINISHED", "RECEIVED") -> true
-                                    else -> false
+                override fun complete(item: TaskFlowItem): TaskFlowActionResult {
+                    if (item.id == "draw") {
+                        val quota = rights?.optInt("quotaCanUse", rights?.optInt("canUseTimes", rights?.optInt("drawRightsTimes", 0) ?: 0) ?: 0) ?: 0
+                        if (quota <= 0) return TaskFlowActionResult.success(progressChanged = false).copy(submissionStarted = false)
+                        val raw = AntFarmRpcCall.drawGameCenterAward(quota.coerceAtMost(10))
+                        val response = JSONObject(raw)
+                        val data = response.optJSONObject("resData") ?: response
+                        if (!data.optBoolean("success", response.optBoolean("success"))) {
+                            val desc = data.optString("desc").ifBlank { data.optString("resultDesc") }
+                            return TaskFlowActionResult.failure(
+                                if (isDrawQuotaExhausted(desc)) TaskRpcFailureType.BUSINESS_LIMIT else GameCenterPlayRpcCall.classify(raw),
+                                message = desc, raw = raw,
+                            )
+                        }
+                        val awards = findFirstArrayByKey(data, "gameCenterDrawAwardList") ?: findFirstArrayByKey(data, "drawAwardList")
+                        for (i in 0 until (awards?.length() ?: 0)) {
+                            val award = awards?.optJSONObject(i) ?: continue
+                            if (award.optString("awardName").contains("乐园币")) totalParadiseCoins += award.optInt("awardCount")
+                            Log.farm("庄园小鸡🎁[${award.optString("awardName")}×${award.optInt("awardCount")}]")
+                        }
+                        return TaskFlowActionResult.success(progressChanged = false)
+                    }
+                    val candidate = candidates.firstOrNull { it.key == item.id } ?: return TaskFlowActionResult.defer(
+                        DeferredReason.PREREQUISITE_PENDING, "当前列表已无该游戏任务",
+                    ).copy(submissionStarted = false)
+                    val result = kotlinx.coroutines.runBlocking {
+                        GameCenterPlayRpcCall.advanceTask(
+                            "farmGameCenter:${item.id}:${item.progress}",
+                            GameCenterPlayRpcCall.resolveTaskAction(candidate.rawBenefit, candidate.rawGame),
+                            candidate.rawBenefit, candidate.rawGame, channel = GameTask.Farm_ddply.channel,
+                            detail = "taskId=${candidate.taskId} sceneCode=ANTFARM", logger = Log::farm,
+                            confirmProgress = {
+                                val response = query()
+                                if (!isQuerySuccess(response)) null else {
+                                    val current = extractItems(response).firstOrNull { it.id == item.id }
+                                    current?.let { hasProgress(item, it) }
                                 }
-                            }
-                        },
-                    )
-                }
-
-                GameCenterPlayRpcCall.TaskAction.DURATION_ONLY -> {
-                    val acknowledgement = GameCenterPlayRpcCall.submitForAck(requireNotNull(decision.contract))
-                    if (!acknowledgement.accepted) {
-                        Log.error(TAG, "庄园乐园时长上报失败 raw=${acknowledgement.raw}")
-                        TaskFlowActionResult.failure(
-                            acknowledgement.failureType, message = "庄园乐园时长上报失败",
-                            raw = acknowledgement.raw, stopCurrentRound = ApplicationHookConstants.isOffline(),
-                            continueCurrentRoundOnFailure = true,
+                            },
                         )
-                    } else TaskFlowActionResult.defer(DeferredReason.STATE_CONFIRMATION, refreshAfterAction = true)
+                    }
+                    return if (result.success && result.submissionStarted != false) result.copy(progressChanged = false) else result
                 }
 
-                GameCenterPlayRpcCall.TaskAction.DIRECT_FINISH,
-                GameCenterPlayRpcCall.TaskAction.CLICK_THEN_DURATION,
-                GameCenterPlayRpcCall.TaskAction.OWNER_BUSINESS,
-                GameCenterPlayRpcCall.TaskAction.DEFERRED -> TaskFlowActionResult.defer(DeferredReason.PREREQUISITE_PENDING, decision.reason)
-            }
-        } catch (e: Exception) {
-            if (e is CancellationException || e is InterruptedException) throw e
-            Log.printStackTrace(TAG, "庄园乐园任务调用失败 taskId=${candidate.taskId}", e)
-            TaskFlowActionResult.failure(TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = e.message.orEmpty())
+                override fun logInfo(message: String) = Log.farm(message)
+                override fun logError(message: String) = Log.error(TAG, message)
+            }, roundSleepMs = 255L).run()
+            if (!ApplicationHookConstants.isOffline()) receiveLeyuanLimitedBenefitAwards(optionalActions)
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            TaskExecutionReport.current()?.recordException()
+            Log.printStackTrace(TAG, "drawGameCenterAward 流程异常", t)
         }
-        return candidate to result
+        if (totalParadiseCoins > 0) Log.farm("庄园小鸡🎁[本次获得乐园币: $totalParadiseCoins]")
     }
 
-    private fun receiveLeyuanLimitedBenefitAwards() {
+    private fun receiveLeyuanLimitedBenefitAwards(executionState: TaskFlowExecutionState) {
         try {
             TaskFlowEngine(object : TaskFlowAdapter {
                 override val moduleName = "AntFarm"
                 override val flowName = "小鸡乐园任务"
                 override val continueCurrentRoundOnRetryableFailure = true
+                private val openedEnough by lazy { hasOpenedEnoughGameCenterBoxes() }
 
                 override fun query() = JSONObject(AntFarmRpcCall.queryOptionalPlay())
 
@@ -692,22 +593,48 @@ object FarmGame {
                     }
                 }
 
-                override fun mapPhase(item: TaskFlowItem): TaskFlowPhase = when {
-                    item.id.isBlank() -> TaskFlowPhase.UNKNOWN
-                    else -> when (item.status) {
-                        "FINISHED" -> TaskFlowPhase.REWARD_READY
-                        "RECEIVED" -> if (item.actionType in setOf("VIEW", "COUNT_DOWN") && item.limit != null &&
-                            (item.current ?: 0) < item.limit) TaskFlowPhase.READY_TO_COMPLETE else TaskFlowPhase.TERMINAL
-                        "TODO" -> if (item.actionType in setOf("VIEW", "COUNT_DOWN")) TaskFlowPhase.READY_TO_COMPLETE else TaskFlowPhase.BUSINESS_ACTION
-                        else -> TaskFlowPhase.UNKNOWN
+                override fun shouldSkip(item: TaskFlowItem): Boolean =
+                    item.id == LEYUAN_OPEN_BOX_TASK_TYPE && item.status == "FINISHED" && !openedEnough
+
+                override fun isUnresolvedWhenSkipped(item: TaskFlowItem): Boolean = item.status == "FINISHED"
+
+                override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean {
+                    if (previous.current != null && current.current != null && current.current > previous.current) return true
+                    val received = previous.raw?.optInt("alreadyReceiveAwardCount", -1) ?: -1
+                    return received >= 0 && (current.raw?.optInt("alreadyReceiveAwardCount", -1) ?: -1) > received
+                }
+
+                override fun mapPhase(item: TaskFlowItem): TaskFlowPhase {
+                    if (item.id.isBlank()) return TaskFlowPhase.UNKNOWN
+                    if (item.status == "FINISHED") return TaskFlowPhase.REWARD_READY
+                    if (item.status == "RECEIVED" &&
+                        (item.limit == null || (item.current ?: 0) >= item.limit)) return TaskFlowPhase.TERMINAL
+                    if (item.status !in setOf("TODO", "RECEIVED")) return TaskFlowPhase.UNKNOWN
+                    return when (GameCenterPlayRpcCall.resolveTaskAction(
+                        item.raw, directFinishSupported = item.actionType in setOf("VIEW", "COUNT_DOWN"),
+                    ).action) {
+                        GameCenterPlayRpcCall.TaskAction.DEFERRED,
+                        GameCenterPlayRpcCall.TaskAction.OWNER_BUSINESS -> TaskFlowPhase.BUSINESS_ACTION
+                        else -> TaskFlowPhase.READY_TO_COMPLETE
                     }
                 }
 
                 override fun complete(item: TaskFlowItem): TaskFlowActionResult {
+                    val decision = GameCenterPlayRpcCall.resolveTaskAction(
+                        item.raw, directFinishSupported = item.actionType in setOf("VIEW", "COUNT_DOWN"),
+                    )
+                    if (decision.action != GameCenterPlayRpcCall.TaskAction.DIRECT_FINISH) {
+                        return kotlinx.coroutines.runBlocking {
+                            GameCenterPlayRpcCall.advanceTask(
+                                "farmOptional:${item.sceneCode}:${item.id}:${item.progress}", decision, item.raw,
+                                channel = "zhuangyuan", logger = Log::farm,
+                            )
+                        }
+                    }
                     val response = JSONObject(AntFarmRpcCall.finishLeyuanTask(item.sceneCode, item.id))
                     if (ResChecker.checkRes(TAG, response)) {
                         Log.farm("小鸡乐园🧾[${item.title}]已提交，刷新任务领奖")
-                        return TaskFlowActionResult.success()
+                        return TaskFlowActionResult.success(progressChanged = false)
                     }
                     return TaskFlowActionResult.failure(
                         failureType = if (response.optBoolean("retriable", response.optBoolean("canRetry", true)))
@@ -719,12 +646,6 @@ object FarmGame {
                 }
 
                 override fun receive(item: TaskFlowItem): TaskFlowActionResult {
-                    if (item.id == LEYUAN_OPEN_BOX_TASK_TYPE && !hasOpenedEnoughGameCenterBoxes()) {
-                        return TaskFlowActionResult.defer(
-                            DeferredReason.PREREQUISITE_PENDING,
-                            message = "开箱数未确认达到${LEYUAN_OPEN_BOX_TARGET_COUNT}个，保留待领取",
-                        )
-                    }
                     val task = item.raw ?: JSONObject()
                     val unreceived = task.optInt("totalAwardCount") - task.optInt("alreadyReceiveAwardCount")
                     val awardCount = unreceived.takeIf { it > 0 }
@@ -735,8 +656,9 @@ object FarmGame {
                         )
                     val response = JSONObject(AntFarmRpcCall.receiveTaskAwardAntFarm(item.sceneCode, item.id, awardCount))
                     if (ResChecker.checkRes(TAG, response)) {
-                        Log.farm("小鸡乐园🎁[${item.title}]#${awardCount}乐园币")
-                        return TaskFlowActionResult.success()
+                        val received = response.optInt("incAwardCount")
+                        if (received > 0) Log.farm("小鸡乐园🎁[${item.title}]#${received}乐园币")
+                        return TaskFlowActionResult.success(progressChanged = received > 0)
                     }
                     return TaskFlowActionResult.failure(
                         AntFarm.instance?.classifyFarmRpcFailure(response) ?: TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
@@ -744,13 +666,15 @@ object FarmGame {
                         message = response.optString("memo").ifBlank { response.optString("desc") },
                         raw = response.toString(), rpc = "com.alipay.antieptask.receiveTaskAwardantfarm",
                         continueCurrentRoundOnFailure = true,
-                    ).copy(refreshAfterAction = true)
+                    )
                 }
 
                 override fun logInfo(message: String) = Log.farm(message)
                 override fun logError(message: String) = Log.error(TAG, message)
-            }).run()
+            }, executionState = executionState).run()
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            TaskExecutionReport.current()?.recordException()
             Log.printStackTrace(TAG, "receiveLeyuanLimitedBenefitAwards err:", t)
         }
     }

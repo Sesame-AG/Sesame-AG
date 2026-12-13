@@ -126,9 +126,11 @@ internal suspend fun AntFarm.runDueFarmWork() {
                 }
                 runNpcTaskFlow()
             }
-            "awards" -> runFarmResourceWork(includeGames = false)
-            "draw" -> if (enableChouchoule?.value == true) ChouChouLe().run(this)
-            "exchange" -> if (enableChouchoule?.value == true && autoExchange?.value == true) ChouChouLe().run(this)
+            "awards" -> runFarmResourceWork(
+                includeGames = false, allowSnackExchangeAtEnd = snackExchangeTiming?.value == 0,
+            )
+            "draw" -> if (enableChouchoule?.value == true) ChouChouLe().run(this, allowSnackExchange = snackExchangeTiming?.value == 0)
+            "exchange" -> if (enableChouchoule?.value == true && autoExchange?.value == true) ChouChouLe().run(this, allowSnackExchange = snackExchangeTiming?.value == 0)
             "meal" -> if (family?.value == true && familyOptions?.value?.contains("eatTogetherConfig") == true) {
                 AntFarmFamily.runMeal(this)
             }

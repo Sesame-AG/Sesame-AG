@@ -41,9 +41,13 @@ internal suspend fun AntFarm.runFarmTaskWorkflow(
     tc: TimeCounter,
     userId: String?,
 ): TaskFlowRunResult {
+    receiveFarmAwards()
+    if (ApplicationHookConstants.isOffline()) {
+        return TaskFlowRunResult(completed = false, progressed = false, stopped = false, rounds = 0, interrupted = true)
+    }
     val result = triggerFarmTaskIfNeeded(tc)
     if (ApplicationHookConstants.isOffline()) return result.copy(interrupted = true)
-    runFarmResourceWork()
+    runFarmResourceWork(includeGames = false, dailyTasksScanned = true)
     tc.countDebug("照料、厨房与独立小游戏")
 
     if (rewardFriend?.value == true) {
@@ -70,7 +74,7 @@ internal suspend fun AntFarm.runFarmTaskWorkflow(
         supplementDolls(ownerFarmId)
         tc.countDebug("数字公仔补签")
     }
-    if (drawLotteryPlus()) runFarmResourceWork(includeGames = false)
+    if (drawLotteryPlus()) runFarmResourceWork(includeGames = false, allowSnackExchangeAtEnd = false)
     tc.countDebug("七日礼包")
     if (shouldHarvestProduceNow()) {
         Log.farm("有可收取的爱心鸡蛋")
@@ -249,23 +253,27 @@ internal suspend fun AntFarm.runFarmSocialWorkflow(
 
     feedFriend()
     tc.countDebug("帮好友喂鸡")
+    if (family?.value == true && snackExchangeTiming?.value == 0) {
+        AntFarmFamily.familyClaimRewardList(allowSnackExchange = true)
+    }
 
     if (notifyFriend?.value == true) {
         notifyFriend()
         tc.countDebug("通知好友赶鸡")
     }
 
-    if (enableChouchoule?.value == true) {
-        tc.countDebug("抽抽乐")
-        ChouChouLe().run(this)
-        handleMultiStageTasksLoop()
-        refreshFarmStatus("抽抽乐流程后")
-    }
-
     if (getFeed?.value == true) {
         letsGetChickenFeedTogether()
         tc.countDebug("一起拿饲料")
     }
+
+    if (enableChouchoule?.value == true) {
+        tc.countDebug("抽抽乐")
+        ChouChouLe().run(this, allowSnackExchange = snackExchangeTiming?.value == 0)
+        handleMultiStageTasksLoop()
+        refreshFarmStatus("抽抽乐流程后")
+    }
+
     if (enableDdrawGameCenterAward?.value == true) {
         cancelPersistentChildTask("game_center")
         FarmGame.drawGameCenterAward()
@@ -293,8 +301,11 @@ internal suspend fun AntFarm.runFarmFinalizeWorkflow(
         return
     }
     runDueFarmWork()
-    runFarmResourceWork(includeGames = false)
-    if (drawLotteryPlus()) runFarmResourceWork(includeGames = false)
+    val allowSnackExchangeAtEnd = snackExchangeTiming?.value == 0
+    runFarmResourceWork(includeGames = true, allowSnackExchangeAtEnd = allowSnackExchangeAtEnd)
+    if (drawLotteryPlus(allowSnackExchange = allowSnackExchangeAtEnd)) {
+        runFarmResourceWork(includeGames = false, allowSnackExchangeAtEnd = allowSnackExchangeAtEnd)
+    }
     if (!ApplicationHookConstants.isOffline()) {
         refreshFarmStatus("家庭、抽奖、宝箱和兑换后补蛋")
         if (shouldHarvestProduceNow()) harvestProduce(ownerFarmId)
@@ -313,7 +324,20 @@ internal suspend fun AntFarm.runFarmFinalizeWorkflow(
     refreshFarmFeedingSchedule()
     if (isOwnerAnimalSleeping()) {
         Log.farm("小鸡正在睡觉，领取饲料")
-        receiveFarmAwards()
+        val allowSleepSnack = snackExchangeTiming?.value == 1
+        receiveFarmAwards(allowSnackExchange = allowSleepSnack, sleepPreparation = true)
+        if (allowSleepSnack) {
+            runHireAnimalFeedTaskFlow(allowSnackExchange = true, receiveOnly = true, sleepPreparation = true)
+            if (family?.value == true) {
+                AntFarmFamily.familyClaimRewardList(allowSnackExchange = true, sleepPreparation = true)
+            }
+            if (enableChouchoule?.value == true) {
+                ChouChouLe().chouchoule(allowSnackExchange = true, receiveOnly = true, sleepPreparation = true)
+            }
+            if (recordFarmGame?.value == true) {
+                FarmGame.run(this, allowSnackExchange = true, receiveOnly = true, sleepPreparation = true)
+            }
+        }
     }
 
     scheduleFarmPendingWork()
@@ -323,63 +347,103 @@ internal suspend fun AntFarm.runFarmFinalizeWorkflow(
 internal suspend fun AntFarm.runFarmResourceWork(
     includeGames: Boolean = true,
     feedAfterAwards: Boolean = true,
+    allowSnackExchangeAtEnd: Boolean = false,
+    dailyTasksScanned: Boolean = false,
 ): Boolean {
     if (ApplicationHookConstants.isOffline()) return false
     val stockBefore = AntFarm.foodStock
     var progressed = false
-    var aiKitchenShareFailure: TaskFlowActionResult? = null
-    var hireResult: TaskFlowActionResult? = null
-    val hireCandidates = mutableListOf<org.json.JSONObject>()
-    val visitedHireFriends = mutableSetOf<String>()
+    val recipesBySeason = mutableMapOf<String, MutableMap<List<String>, MutableList<JSONObject>>>()
     preloadFarmTools()
-    if (includeGames && recordFarmGame?.value == true) FarmGame.run(this)
     if (ApplicationHookConstants.isOffline()) return false
     receiveToolTaskReward()
     if (ApplicationHookConstants.isOffline()) return false
-    do {
-        val roundStock = AntFarm.foodStock
-        receiveFarmAwards()
-        if (ApplicationHookConstants.isOffline()) break
-        handleMultiStageTasksLoop()
-        if (ApplicationHookConstants.isOffline()) break
-        var statusFailure: TaskFlowActionResult? = null
-        syncAnimalStatus(ownerFarmId) { statusFailure = it }
-        if (statusFailure != null) {
-            Log.error("AntFarm", "资源照料状态刷新失败: $statusFailure")
+    if (!dailyTasksScanned) {
+        progressed = receiveFarmAwards()
+        if (ApplicationHookConstants.isOffline()) return progressed
+    }
+    progressed = handleMultiStageTasksLoop() || progressed
+    if (ApplicationHookConstants.isOffline()) return progressed
+    var statusFailure: TaskFlowActionResult? = null
+    syncAnimalStatus(ownerFarmId) { statusFailure = it }
+    if (statusFailure != null) {
+        Log.error("AntFarm", "资源照料状态刷新失败: $statusFailure")
+        return progressed
+    }
+    val beforeCare = AntFarm.foodStock
+    if (feedAfterAwards && !isOwnerAnimalSleeping()) {
+        if (feedAnimal?.value == true || useAccelerateTool?.value == true || useBigEaterTool?.value == true) {
+            handleAutoFeedAnimal()
+        }
+        if (ApplicationHookConstants.isOffline()) return progressed
+        if (shouldHireAnimalNow()) {
+            progressed = runHireAnimalFeedTaskFlow() || progressed
+            if (ApplicationHookConstants.isOffline()) return progressed
+            val hired = hireAnimal()
+            progressed = progressed || hired.progressChanged
+            if (!hired.success && hired.deferredReason == null) Log.error("AntFarm", "资源流程雇佣失败:$hired")
+        }
+    }
+    if (ApplicationHookConstants.isOffline()) return progressed
+    if (AntFarm.foodStock < beforeCare && unreceiveTaskAward > 0) {
+        progressed = receiveFarmAwards(includeKitchen = false) || progressed
+    }
+    if (ApplicationHookConstants.isOffline()) return progressed
+    val shared = runFarmAiKitchenShare()
+    if (ApplicationHookConstants.isOffline()) return progressed
+    val kitchen = runFarmKitchen()
+    progressed = progressed || shared.progressed || kitchen.progressed
+    if (ApplicationHookConstants.isOffline()) return progressed
+    if (feedAfterAwards && doFarmTask?.value == true &&
+        (!dailyTasksScanned || kitchen.progressed || shared.progressed || AntFarm.foodStock != beforeCare)
+    ) {
+        val tasks = doFarmTasks()
+        progressed = progressed || tasks.progressed
+        if (tasks.interrupted || ApplicationHookConstants.isOffline()) return progressed
+        if (tasks.progressed) progressed = handleMultiStageTasksLoop() || progressed
+    }
+
+    // 厨神每次决定仍读取本季当前库存、分数与制作资格。消耗只解锁容量，不重跑照料和普通任务。
+    var cooked = false
+    var ingredientsChecked = false
+    while (feedAfterAwards && !ApplicationHookConstants.isOffline()) {
+        val beforeCook = AntFarm.foodStock
+        val aiKitchen = runFarmAiKitchen(recipesBySeason)
+        progressed = progressed || aiKitchen.progressed
+        if (aiKitchen.failure != null) {
+            Log.error("AntFarm", "小鸡大厨动作失败:${aiKitchen.failure}")
             break
         }
-        if (feedAfterAwards && !isOwnerAnimalSleeping()) {
-            if (feedAnimal?.value == true || useAccelerateTool?.value == true || useBigEaterTool?.value == true) {
-                handleAutoFeedAnimal()
-            }
-            if (ApplicationHookConstants.isOffline()) break
-            if (shouldHireAnimalNow() && hireResult?.stopCurrentRound != true) {
-                runHireAnimalFeedTaskFlow()
-                if (ApplicationHookConstants.isOffline()) break
-                val result = hireAnimal(hireCandidates, visitedHireFriends)
-                hireResult = result
-                progressed = progressed || result.progressChanged
-                if (!result.success && result.deferredReason == null) Log.error("AntFarm", "资源流程雇佣失败:$result")
+        if (ApplicationHookConstants.isOffline()) break
+        if (!aiKitchen.progressed) {
+            if (!cooked || ingredientsChecked) break
+            ingredientsChecked = true
+            if (!receiveFarmAwards(allowSnackExchange = allowSnackExchangeAtEnd)) break
+            continue
+        }
+        cooked = true
+        ingredientsChecked = false
+        if (AntFarm.foodStock < beforeCook && unreceiveTaskAward > 0) {
+            val received = receiveFarmAwards(includeKitchen = false)
+            if (received && !ApplicationHookConstants.isOffline()) handleMultiStageTasksLoop()
+        }
+    }
+    if (ApplicationHookConstants.isOffline()) return progressed
+    if (progressed || AntFarm.foodStock != stockBefore) useDailySpecialFoodIfNeeded()
+    if (includeGames && recordFarmGame?.value == true && !ApplicationHookConstants.isOffline()) {
+        FarmGame.run(this, allowSnackExchange = allowSnackExchangeAtEnd)
+    }
+    if (!ApplicationHookConstants.isOffline() && (cooked && !ingredientsChecked || allowSnackExchangeAtEnd ||
+        includeGames && recordFarmGame?.value == true)
+    ) {
+        val received = receiveFarmAwards(allowSnackExchange = allowSnackExchangeAtEnd)
+        progressed = progressed || received
+        if (!ApplicationHookConstants.isOffline() && (received || allowSnackExchangeAtEnd)) {
+            progressed = handleMultiStageTasksLoop(allowSnackExchange = allowSnackExchangeAtEnd) || progressed
+            if (shouldHireAnimalNow() && !ApplicationHookConstants.isOffline()) {
+                progressed = runHireAnimalFeedTaskFlow(allowSnackExchangeAtEnd, receiveOnly = true) || progressed
             }
         }
-        if (ApplicationHookConstants.isOffline()) break
-        val aiKitchenShare = if (aiKitchenShareFailure == null) runFarmAiKitchenShare() else AntFarm.FarmResourceResult(0)
-        aiKitchenShareFailure = aiKitchenShareFailure ?: aiKitchenShare.failure
-        progressed = progressed || aiKitchenShare.progressed
-        if (ApplicationHookConstants.isOffline()) break
-        val oldKitchen = runFarmKitchen()
-        if (ApplicationHookConstants.isOffline()) break
-        // 睡前资源准备由原睡前预算安排照料，厨神制作留到正常资源流程。
-        val aiKitchen = if (feedAfterAwards) runFarmAiKitchen() else AntFarm.FarmResourceResult(0)
-        val cooked = oldKitchen.progressed || aiKitchen.progressed
-        progressed = progressed || cooked || AntFarm.foodStock != roundStock
-        if (ApplicationHookConstants.isOffline()) break
-        aiKitchen.failure?.let { Log.error("AntFarm", "小鸡大厨动作失败:$it") }
-        val taskProgress = feedAfterAwards && doFarmTask?.value == true && doFarmTasks().progressed
-        if (ApplicationHookConstants.isOffline()) break
-        val consumed = if (cooked || taskProgress || AntFarm.foodStock != roundStock) useDailySpecialFoodIfNeeded() else 0
-        progressed = progressed || taskProgress || consumed > 0
-        if (!aiKitchenShare.progressed && !cooked && !taskProgress && consumed == 0 && AntFarm.foodStock == roundStock) break
-    } while (!ApplicationHookConstants.isOffline())
+    }
     return progressed || AntFarm.foodStock != stockBefore
 }

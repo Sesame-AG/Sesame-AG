@@ -5,14 +5,17 @@ import io.github.aoguai.sesameag.data.StatusFlags
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.model.modelFieldExt.FriendSelectionModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.SelectModelField
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.antFarm.AntFarm.AnimalFeedStatus
 import io.github.aoguai.sesameag.task.antFarm.AntFarm.AnimalInteractStatus
 import io.github.aoguai.sesameag.task.antFarm.AntFarm.FamilyAssignStrategy
 import io.github.aoguai.sesameag.task.antFarm.AntFarm.FamilyShareMode
 import io.github.aoguai.sesameag.task.antSports.AntSportsRpcCall
+import io.github.aoguai.sesameag.task.common.TaskFlowAction
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
 import io.github.aoguai.sesameag.task.common.TaskFlowAdapter
 import io.github.aoguai.sesameag.task.common.TaskFlowEngine
+import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
 import io.github.aoguai.sesameag.task.common.TaskFlowItem
 import io.github.aoguai.sesameag.task.common.TaskFlowPhase
 import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
@@ -439,15 +442,17 @@ data object AntFarmFamily {
 
                 if (familySignTips) familySign()
                 familyClaimRewardList()
+                val taskState = AntFarm.instance?.farmTaskExecutionState ?: TaskFlowExecutionState()
                 if (mealOnly) {
                     if (hasFamilyOption(familyOptions, "eatTogetherConfig")) {
                         familyEatTogether(eatTogetherConfig, familyInteractActions, familyUserIds.toMutableList())
+                        runFamilyTaskFlow(taskState, mealOnly = true)
                         familyClaimRewardList()
                     }
                     return
                 }
 
-                runFamilyTaskFlow()
+                runFamilyTaskFlow(taskState)
                 if (assignFamilyMemberInfo != null &&
                     hasFamilyOption(familyOptions, "assignRights")
                 ) {
@@ -493,7 +498,7 @@ data object AntFarmFamily {
                 if (hasFamilyOption(familyOptions, "ExchangeFamilyDecoration")) {
                     autoExchangeFamilyDecoration()
                 }
-                runFamilyTaskFlow()
+                runFamilyTaskFlow(taskState)
                 familyClaimRewardList()
             }
         } catch (e: Exception) {
@@ -501,15 +506,18 @@ data object AntFarmFamily {
         }
     }
 
-    private fun runFamilyTaskFlow() {
-        // 两个列表来源分别回查，旧家庭互动任务不改成直接完成。
+    private fun runFamilyTaskFlow(taskState: TaskFlowExecutionState, mealOnly: Boolean = false) {
+        // 互动前后分别刷新两个列表，同一阶段的动作只提交一次。
         for (listKey in listOf("farmTaskList", "familyTasks")) {
             TaskFlowEngine(object : TaskFlowAdapter {
                 override val moduleName = "AntFarm"
                 override val flowName = if (listKey == "farmTaskList") "庄园家庭多档任务" else "庄园家庭任务"
-                override val stateScope = "庄园家庭任务"
-                override fun blacklistKey(item: TaskFlowItem, action: io.github.aoguai.sesameag.task.common.TaskFlowAction): String =
-                    JSONArray(listOf(stateScope, item.sceneCode, item.id, action.name)).toString()
+                override val stateScope = "庄园家庭任务:$groupId"
+                override fun blacklistKey(item: TaskFlowItem, action: TaskFlowAction): String {
+                    val key = JSONArray(listOf(stateScope, item.sceneCode, item.id, action.name))
+                    if (action == TaskFlowAction.RECEIVE && (item.limit ?: 0) > 1) key.put(item.current)
+                    return key.toString()
+                }
                 override fun query() = JSONObject(
                     if (listKey == "farmTaskList") AntFarmRpcCall.listFarmTask("ANTFARM_FAMILY_TASK")
                     else AntFarmRpcCall.listFamilyTask()
@@ -519,8 +527,11 @@ data object AntFarmFamily {
 
                 override fun extractItems(response: JSONObject): List<TaskFlowItem> {
                     val tasks = response.getJSONArray(listKey)
-                    return (0 until tasks.length()).map { index ->
+                    return (0 until tasks.length()).mapNotNull { index ->
                         val task = tasks.getJSONObject(index)
+                        if (mealOnly && task.optString("taskId") != "TREAT" && task.optString("bizKey") != "TREAT") {
+                            return@mapNotNull null
+                        }
                         if ((task.optString("taskId") == "FAMILY_SIGN_TASK" ||
                             task.optString("bizKey") == "FAMILY_SIGN_TASK") &&
                             task.optString("taskStatus") == "RECEIVED") {
@@ -532,7 +543,7 @@ data object AntFarmFamily {
                             sceneCode = "ANTFARM_FAMILY_TASK", raw = task,
                             current = task.optInt("rightsTimes").takeIf { task.has("rightsTimes") },
                             limit = task.optInt("rightsTimesLimit").takeIf { it > 0 },
-                            progress = "${task.opt("rightsTimes")}:${task.opt("alreadyReceiveAwardCount")}:${task.opt("canReceiveAwardCount")}",
+                            progress = "${task.opt("alreadyReceiveAwardCount")}:${task.opt("alreadyReceiveStageAwardCount")}",
                         )
                     }
                 }
@@ -541,8 +552,11 @@ data object AntFarmFamily {
                     "RECEIVED" -> TaskFlowPhase.TERMINAL
                     "FINISHED" -> TaskFlowPhase.REWARD_READY
                     "TODO" -> when {
-                        (listKey == "farmTaskList" && item.raw?.optString("bizKey") in setOf("TREAT", "FAMILY_TREAD_MALL")) ||
-                            item.type in setOf("JUMP", "VIEW") ->
+                        // 请客和捐步由各自的家庭互动推进，任务列表只负责回查和领取。
+                        item.id in setOf("TREAT", "FAMILY_TREAD_MALL") ||
+                            item.raw?.optString("bizKey") in setOf("TREAT", "FAMILY_TREAD_MALL") ->
+                            TaskFlowPhase.BUSINESS_ACTION
+                        listKey == "farmTaskList" && item.type in setOf("JUMP", "VIEW") ->
                             if (item.current == null || item.limit == null || item.current < item.limit)
                                 TaskFlowPhase.READY_TO_COMPLETE else TaskFlowPhase.BUSINESS_ACTION
                         else -> TaskFlowPhase.BUSINESS_ACTION
@@ -550,13 +564,27 @@ data object AntFarmFamily {
                     else -> TaskFlowPhase.UNKNOWN
                 }
 
+                override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean {
+                    if (previous.status != "FINISHED") {
+                        return previous.current != null && current.current != null && current.current > previous.current
+                    }
+                    return listOf("alreadyReceiveAwardCount", "alreadyReceiveStageAwardCount").any { field ->
+                        val before = previous.raw?.optInt(field, -1) ?: -1
+                        before >= 0 && (current.raw?.optInt(field, -1) ?: -1) > before
+                    }
+                }
+
                 override fun complete(item: TaskFlowItem): TaskFlowActionResult {
                     val raw = AntFarmRpcCall.doFarmTask(item.raw?.optString("bizKey")?.ifBlank { item.id } ?: item.id, item.sceneCode)
                     val response = JSONObject(raw)
                     if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success(progressChanged = false)
                     return TaskFlowActionResult.failure(
-                        if (!response.optBoolean("retryable", true)) TaskRpcFailureType.NON_RETRYABLE_INVALID
-                        else TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
+                        when {
+                            response.optString("resultCode") == "3D26" || !response.optBoolean("retryable", true) ->
+                                TaskRpcFailureType.NON_RETRYABLE_INVALID
+                            response.optBoolean("retryable") -> TaskRpcFailureType.RETRYABLE_RPC
+                            else -> TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
+                        },
                         code = response.optString("resultCode"),
                         message = formatFamilyTaskFailure(response), rpc = "AntFarmRpcCall.doFarmTask", raw = raw,
                         continueCurrentRoundOnFailure = true,
@@ -564,12 +592,20 @@ data object AntFarmFamily {
                 }
 
                 override fun receive(item: TaskFlowItem): TaskFlowActionResult {
+                    // 两个列表的展示字段不同，实际领取的是同一任务的同一档。
+                    if (!taskState.executedActionKeys.add(blacklistKey(item, TaskFlowAction.RECEIVE))) {
+                        return TaskFlowActionResult.success(progressChanged = false).copy(submissionStarted = false)
+                    }
                     val raw = AntFarmRpcCall.familyReceiveFarmTaskAward(item.id)
                     val response = JSONObject(raw)
                     if (ResChecker.checkRes(TAG, response)) return TaskFlowActionResult.success(progressChanged = false)
                     return TaskFlowActionResult.failure(
-                        if (!response.optBoolean("retryable", true)) TaskRpcFailureType.NON_RETRYABLE_INVALID
-                        else TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
+                        when {
+                            response.optString("resultCode") == "3D26" || !response.optBoolean("retryable", true) ->
+                                TaskRpcFailureType.NON_RETRYABLE_INVALID
+                            response.optBoolean("retryable") -> TaskRpcFailureType.RETRYABLE_RPC
+                            else -> TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
+                        },
                         code = response.optString("resultCode"),
                         message = formatFamilyTaskFailure(response), rpc = "AntFarmRpcCall.familyReceiveFarmTaskAward", raw = raw,
                         continueCurrentRoundOnFailure = true,
@@ -578,7 +614,7 @@ data object AntFarmFamily {
 
                 override fun logInfo(message: String) = Log.farm(message)
                 override fun logError(message: String) = Log.error(TAG, message)
-            }).run()
+            }, executionState = taskState).run()
         }
     }
 
@@ -601,7 +637,10 @@ data object AntFarmFamily {
     /**
      * 领取家庭奖励
      */
-    fun familyClaimRewardList() {
+    fun familyClaimRewardList(
+        allowSnackExchange: Boolean = false,
+        sleepPreparation: Boolean = false,
+    ) {
         try {
             var jo = JSONObject(AntFarmRpcCall.familyAwardList())
             if (ResChecker.checkRes(TAG, jo)) {
@@ -619,14 +658,16 @@ data object AntFarmFamily {
                     val awardName = jo.getString("awardName")
                     val count = jo.optInt("count", 1)
                     if (jo.optString("awardType") == "ALLPURPOSE" &&
-                        AntFarm.instance?.prepareFarmAwardCapacity(count) != true
+                        AntFarm.instance?.prepareFarmAwardCapacity(count, allowSnackExchange, sleepPreparation) != true
                     ) {
                         Log.farm("家庭奖励[$awardName]饲料容量不足，保留后续领取")
                         continue
                     }
+                    val key = "familyAward:$rightId"
+                    if (AntFarm.instance?.farmTaskExecutionState?.executedActionKeys?.add(key) == false) continue
                     val receveRes = JSONObject(AntFarmRpcCall.receiveFamilyAward(rightId))
                     if (ResChecker.checkRes(TAG, receveRes)) {
-                        Log.farm("家庭奖励🏆: $awardName x $count")
+                        Log.farm("家庭奖励[$awardName]领取已受理")
                     }
                 }
             }
@@ -692,6 +733,11 @@ data object AntFarmFamily {
      */
     fun familyFeedFriendAnimal(animals: JSONArray) {
         try {
+            val farm = AntFarm.instance ?: run {
+                Log.error(TAG, "家庭帮喂未取得庄园实例，停止本轮帮喂")
+                TaskExecutionReport.current()?.recordException()
+                return
+            }
             if (Status.hasFlagToday(StatusFlags.FLAG_FARM_FEED_FRIEND_LIMIT)) {
                 Log.farm("家庭任务帮喂今日次数已达上限，跳过")
                 return
@@ -730,8 +776,23 @@ data object AntFarmFamily {
                     continue
                 }
 
-                // 调用 RPC
+                if (ApplicationHookConstants.isOffline()) return
+                val current = farm.syncAnimalStatus(farm.ownerFarmId)
+                if (ApplicationHookConstants.isOffline()) return
+                val currentStock = current?.optJSONObject("subFarmVO")?.optInt("foodStock", -1) ?: -1
+                if (currentStock < 0) {
+                    Log.error(TAG, "家庭帮喂前未取得有效饲料库存，停止本轮帮喂")
+                    TaskExecutionReport.current()?.recordException()
+                    return
+                }
+                AntFarm.foodStock = currentStock
+                val reserved = farm.requiredFarmFoodReserve()
+                if (currentStock.toLong() - 180 < reserved) {
+                    Log.farm("家庭帮喂需180g，另需保留${reserved}g，当前${currentStock}g，停止本轮帮喂")
+                    return
+                }
                 val jo = JSONObject(AntFarmRpcCall.feedFriendAnimal(farmId, groupId))
+                if (ApplicationHookConstants.isOffline()) return
 
                 // 统一错误码检查
                 if (!jo.optBoolean("success", false)) {
@@ -755,14 +816,26 @@ data object AntFarmFamily {
                     continue
                 }
 
-                // 正常成功
-                val foodStock = jo.optInt("foodStock")
+                var remainingFood = jo.optInt("foodStock", -1)
+                if (remainingFood < 0) {
+                    val refreshed = farm.syncAnimalStatus(farm.ownerFarmId)
+                    if (ApplicationHookConstants.isOffline()) return
+                    remainingFood = refreshed?.optJSONObject("subFarmVO")?.optInt("foodStock", -1) ?: -1
+                }
+                if (remainingFood < 0) {
+                    Log.error(TAG, "家庭帮喂后未确认剩余饲料，停止本轮帮喂 user=$userId raw=$jo")
+                    TaskExecutionReport.current()?.recordException()
+                    return
+                }
+                AntFarm.foodStock = remainingFood
                 val maskName = UserMap.getMaskName(userId) ?: userId
-                Log.farm("家庭任务🏠帮喂小鸡🥣[$maskName]180g #剩余${foodStock}g")
+                Log.farm("家庭任务🏠帮喂小鸡🥣[$maskName]180g #剩余${remainingFood}g")
                 continue
             }
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
             Log.printStackTrace(TAG, "familyFeedFriendAnimal err:", t)
+            TaskExecutionReport.current()?.recordException()
         }
     }
 
@@ -1034,6 +1107,7 @@ data object AntFarmFamily {
                 buildList {
                     for (i in 0 until cuisines.length()) {
                         val cuisine = cuisines.optJSONObject(i) ?: continue
+                        if (cuisine.optString("cookbookId").startsWith("AIKitchen")) continue
                         val cuisineId =
                             sequenceOf(
                                 cuisine.optString("cuisineId"),
