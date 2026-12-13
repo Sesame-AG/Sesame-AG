@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 internal class ThreeHoursRpcCall(private val credential: ThreeHoursSession.Credential) {
     open class Rejected(val endpoint: String, val code: String, val response: String) :
         IOException("$endpoint code=$code raw=$response")
-    class Expired(endpoint: String, response: String) : Rejected(endpoint, "401", response)
+    class Expired(endpoint: String, code: String, response: String) : Rejected(endpoint, code, response)
 
     private val client = CLIENT.newBuilder().cookieJar(object : CookieJar {
         override fun loadForRequest(url: HttpUrl): List<Cookie> = ThreeHoursSession.cookies(credential.data, url).filter { it.matches(url) }
@@ -94,9 +94,10 @@ internal class ThreeHoursRpcCall(private val credential: ThreeHoursSession.Crede
                     .put("contentType", response.header("Content-Type").orEmpty())
                     .put("location", location ?: if (response.header("Location") == null) "" else "<unparseable>")
                     .put("body", result ?: JSONObject().put("format", "non-json").put("length", raw.length)))
-                if (response.code == 401 || result?.optString("code") == "401") {
+                val businessCode = result?.optString("code").orEmpty()
+                if (response.code == 401 || businessCode in setOf("401", "405", "201")) {
                     ThreeHoursSession.invalid(credential)
-                    throw Expired(path, safe)
+                    throw Expired(path, if (response.code == 401) "HTTP_401" else businessCode, safe)
                 }
                 if (response.code in 300..499 || result?.opt("success") == false) {
                     throw Rejected(path, if (response.code in 300..499) "HTTP_${response.code}" else result!!.optString("code"), safe)

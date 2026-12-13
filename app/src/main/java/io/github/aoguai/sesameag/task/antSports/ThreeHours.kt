@@ -11,6 +11,7 @@ import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
 import io.github.aoguai.sesameag.task.common.TaskFlowRunResult
 import io.github.aoguai.sesameag.util.Log
+import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.util.UserDataStoreManager
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
@@ -61,13 +62,10 @@ internal object ThreeHours {
             sports.cancelPersistentChildTask(CHILD_ID)
             return TaskExecutionOutcome.SKIPPED
         }
-        var outcome = TaskExecutionOutcome.DEFERRED
+        var outcome = TaskExecutionOutcome.SKIPPED
         val acquired = running.compareAndSet(false, true)
         try {
-            if (!acquired) {
-                resumeLater(sports, "公益流程正在执行，等待后续回查")
-                return outcome
-            }
+            if (!acquired) return outcome
             val session = AccountSessionCoordinator.currentSession() ?: throw CancellationException("公益账号会话不可用")
             val identity = AccountSessionIdentity(session.userId, session.sessionEpoch)
             val credential = ThreeHoursSession.load(identity)
@@ -81,19 +79,16 @@ internal object ThreeHours {
             try {
                 val account = rpc.account()
                 if (!ThreeHoursSession.verified(credential)) {
-                    resumeLater(sports, "公益凭据已更新，等待重新验证", System.currentTimeMillis() + 5_000L)
+                    Log.record("ThreeHours", "公益凭据已更新，本次停止，等待新凭据触发")
                     return outcome
                 }
                 Log.record("ThreeHours", "公益凭据已通过账户只读验证")
                 outcome = Workflow(sports, credential, rpc, account).run()
                 return outcome
             } catch (e: ThreeHoursRpcCall.Expired) {
-                if (ThreeHoursSession.load(identity) != null) {
-                    resumeLater(sports, "公益旧会话失效，已有新观察凭据等待验证", System.currentTimeMillis() + 5_000L)
-                } else {
-                    sports.cancelPersistentChildTask(CHILD_ID)
-                    ThreeHoursSession.prompt(identity)
-                }
+                outcome = TaskExecutionOutcome.FAILED
+                sports.cancelPersistentChildTask(CHILD_ID)
+                ThreeHoursSession.prompt(identity)
                 Log.error("ThreeHours", "公益会话失效 path=${e.endpoint} code=${e.code}")
                 return outcome
             }
@@ -107,7 +102,7 @@ internal object ThreeHours {
         } catch (t: Throwable) {
             outcome = TaskExecutionOutcome.FAILED
             Log.error("ThreeHours", "公益查询或确认失败: ${t.message}")
-            resumeLater(sports, "公益查询或确认失败，等待重试")
+            sports.cancelPersistentChildTask(CHILD_ID)
             return outcome
         } finally {
             TaskExecutionReport.current()?.recordFlow(TaskFlowExecutionState(), "AntSports", "人人3小时",
@@ -132,11 +127,9 @@ internal object ThreeHours {
         private val identity = credential.identity
         private val store = requireNotNull(UserDataStoreManager.getInstance(identity.userId))
         private val state = AccountSessionCoordinator.withCurrentSession(identity) {
-            store.get(STORE_KEY, String::class.java)?.let(::JSONObject) ?: JSONObject()
+            (store.get(STORE_KEY, String::class.java)?.let(::JSONObject) ?: JSONObject()).apply { remove("pending") }
         }
-        private val pending = state.optJSONObject("pending") ?: JSONObject().also { state.put("pending", it) }
         private val completed = state.optJSONObject("completed") ?: JSONObject().also { state.put("completed", it) }
-        private var retry = false
         private var waiting = false
 
         private fun day(): String = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply {
@@ -155,21 +148,18 @@ internal object ThreeHours {
             else -> false
         }
 
-        private fun pendingKeys(kind: String): List<String> = pending.keys().asSequence()
-            .filter { pending.getJSONObject(it).optString("kind") == kind }.toList()
-
         fun run(): TaskExecutionOutcome {
             val initialHours = hours(account)
             var failed = false
             for (kind in listOf("donate", "vote", "wish", "steps")) {
-                val keys = if (kind == "donate") emptyList() else pendingKeys(kind)
-                if (!allowed(kind) && keys.isEmpty()) continue
+                if (!allowed(kind)) continue
+                if (TaskBlacklist.isTaskInBlacklist("AntSports", "threeHours:$kind")) {
+                    logInfo("$kind 今日已失败，跳过自动执行")
+                    waiting = true
+                    continue
+                }
                 ThreeHoursSession.ensureCurrent(credential)
                 try {
-                    for (key in keys) {
-                        val record = pending.getJSONObject(key)
-                        if (record.optBoolean("confirmed")) confirm(key, record)
-                    }
                     when (kind) {
                         "donate" -> donate()
                         "vote" -> vote()
@@ -184,20 +174,18 @@ internal object ThreeHours {
                     throw e
                 } catch (t: Throwable) {
                     failed = true
-                    if (kind != "donate") retry = true
+                    AccountSessionCoordinator.withCurrentSession(identity) {
+                        TaskBlacklist.addToBlacklist("AntSports", "threeHours:$kind", "人人3小时$kind")
+                    }
                     logError("$kind 执行失败：${t.message}")
                 }
             }
+            sports.cancelPersistentChildTask(CHILD_ID)
+            if (failed) return TaskExecutionOutcome.FAILED
             account = rpc.account()
             logInfo("公益账户：${hours(account)}小时，爱能待领取${account.optLong("unCollectLoveBeanNum")}；本轮公益时变化" +
                 String.format(Locale.ROOT, "%.2f", hours(account) - initialHours))
-            if (retry) resumeLater(sports, "公益查询或动作未完成，等待回查")
-            else sports.cancelPersistentChildTask(CHILD_ID)
-            return when {
-                failed -> TaskExecutionOutcome.FAILED
-                retry || waiting -> TaskExecutionOutcome.DEFERRED
-                else -> TaskExecutionOutcome.SUCCESS
-            }
+            return if (waiting) TaskExecutionOutcome.SKIPPED else TaskExecutionOutcome.SUCCESS
         }
 
         private fun donate() {
@@ -279,13 +267,11 @@ internal object ThreeHours {
                     Status.setFlagToday(StatusFlags.FLAG_THREE_HOURS_DONATE_NO_REWARD, expectedUserId = identity.userId)
                 }
                 logReward("donate", receipt)
+                check(rewardGranted != null) {
+                    "捐赠[$projectId]已计入成功次数，响应未明确奖励结果，结束本轮捐赠"
+                }
                 rpc.projects()
                 account = rpc.account()
-                if (rewardGranted == null) {
-                    waiting = true
-                    logError("捐赠[$projectId]已计入成功次数，响应未明确奖励结果，结束本轮捐赠")
-                    return
-                }
                 if (!rewardGranted && configuredCount == -1) {
                     logInfo("本次捐赠未获得公益时奖励，停止当天自动捐赠")
                     return
@@ -297,12 +283,6 @@ internal object ThreeHours {
             val vote = rpc.voteToday()
             val voteId = vote.getLong("voteId")
             val option = vote.optInt("userOption")
-            for (key in pendingKeys("vote")) {
-                val record = pending.getJSONObject(key)
-                if (record.optJSONObject("receipt") != null || record.optLong("voteId") == voteId && option in 1..2) {
-                    confirm(key, record)
-                }
-            }
             val key = "vote:$voteId"
             if (option in 1..2) {
                 completed.put(key, true)
@@ -313,7 +293,6 @@ internal object ThreeHours {
                 logInfo("今日热议[$voteId]已投第${option}项，无需重复投票")
                 return
             }
-            if (pending.has(key)) { retry = true; return }
             if (!allowed("vote") || completed.optBoolean(key) || vote.optInt("status") != 1) return
             val strategy = sports.threeHoursVoteStrategy.value ?: 0
             val red = vote.optLong("redCount", -1L)
@@ -329,7 +308,6 @@ internal object ThreeHours {
                 if (strategy == 1 && (red < 0 || blue < 0 || red == blue)) "多数无有效差异，随机" else strategy.toString())
             val record = JSONObject().put("kind", "vote").put("voteId", voteId).put("option", chosen)
             submit(key, record)
-            rpc.voteToday()
             confirm(key, record)
         }
 
@@ -346,14 +324,6 @@ internal object ThreeHours {
                     }
                 }
                 if (wish != null) break
-            }
-            for (key in pendingKeys("wish")) {
-                val record = pending.getJSONObject(key)
-                val sameWish = wish?.optJSONObject("feature")?.optString("wishId") == record.optString("wishId")
-                if (record.optJSONObject("receipt")?.optBoolean("todayLiked") == true ||
-                    sameWish && record.optString("day") == day() && wish?.optString("taskStatus") == "COMPLETED") {
-                    confirm(key, record)
-                }
             }
             val task = wish ?: return
             val feature = task.getJSONObject("feature")
@@ -373,23 +343,16 @@ internal object ThreeHours {
                 logInfo("心愿[$wishId]本周期已确认助力，无需重复提交")
                 return
             }
-            if (pending.has(key)) { retry = true; return }
             if (!allowed("wish") || task.optString("taskStatus") != "RUNNING" || feature.optString("status") != "RUNNING") return
             val record = JSONObject().put("kind", "wish").put("wishId", wishId).put("wishType", feature.optString("wishType"))
             val receipt = submit(key, record)
-            if (receipt.optBoolean("todayLiked")) confirm(key, record) else retry = true
+            check(receipt.optBoolean("todayLiked")) { "心愿[$wishId]未确认本人今日助力" }
+            confirm(key, record)
         }
 
         private fun steps() {
             var steps = rpc.steps()
             check(steps.getString("alipayUserId") == identity.userId) { "公益捐步返回的账号与当前账号不一致" }
-            for (key in pendingKeys("steps")) {
-                val record = pending.getJSONObject(key)
-                if (record.optString("day") == day() &&
-                    (steps.optBoolean("allDonated") || steps.getLong("donatedSteps") >= record.getLong("todaySteps"))) {
-                    confirm(key, record)
-                }
-            }
             val key = "steps:${day()}"
             if (steps.optBoolean("allDonated") || steps.optBoolean("reachLimit") ||
                 Status.hasFlagToday(StatusFlags.FLAG_THREE_HOURS_STEPS_DONE)) {
@@ -399,7 +362,6 @@ internal object ThreeHours {
                 logInfo("今日捐步已完成或达到上限：已捐${steps.getLong("donatedSteps")}步，剩余${steps.getLong("remainSteps")}步")
                 return
             }
-            if (pending.has(key)) { retry = true; return }
             if (!allowed("steps") || steps.getLong("remainSteps") <= 0) return
             val today = steps.getLong("todaySteps")
             if (today <= steps.getLong("donatedSteps")) return
@@ -408,50 +370,29 @@ internal object ThreeHours {
             submit(key, record)
             steps = rpc.steps()
             check(steps.getString("alipayUserId") == identity.userId) { "公益捐步返回的账号与当前账号不一致" }
-            if (steps.optBoolean("allDonated") || steps.getLong("donatedSteps") >= today) confirm(key, record) else retry = true
+            check(steps.optBoolean("allDonated") || steps.getLong("donatedSteps") >= today) { "今日捐步未确认达到本次提交步数" }
+            confirm(key, record)
         }
 
         private fun submit(key: String, record: JSONObject): JSONObject {
             ThreeHoursSession.ensureCurrent(credential)
-            record.put("day", day()).put("submittedAt", System.currentTimeMillis())
-            pending.put(key, record)
-            save()
-            resumeLater(sports, "$key 提交后回查")
-            try {
-                val result = when (record.getString("kind")) {
-                    "vote" -> rpc.vote(record.getLong("voteId"), record.getInt("option"))
-                    "wish" -> rpc.like(record.getString("wishId"))
-                    "steps" -> rpc.donateSteps(record.getLong("todaySteps"))
-                    else -> error("未知公益动作 $key")
-                }
-                val receipt = result.getJSONObject("data")
-                if (record.getString("kind") == "vote") check(
-                    receipt.optLong("voteId") == record.getLong("voteId") && receipt.optInt("userOption") in 1..2
-                ) { "投票响应缺少本人选择 raw=${rpc.safeResponse(result)}" }
-                record.put("receipt", receipt)
-                save()
-                logInfo("${record.getString("kind")}[$key]提交成功")
-                logReward(record.getString("kind"), receipt)
-                return receipt
-            } catch (e: ThreeHoursRpcCall.Rejected) {
-                pending.remove(key)
-                save()
-                throw e
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw e
-            } catch (t: Throwable) {
-                record.put("error", t.message.orEmpty().take(2048))
-                save()
-                throw t
+            record.put("day", day())
+            val result = when (record.getString("kind")) {
+                "vote" -> rpc.vote(record.getLong("voteId"), record.getInt("option"))
+                "wish" -> rpc.like(record.getString("wishId"))
+                "steps" -> rpc.donateSteps(record.getLong("todaySteps"))
+                else -> error("未知公益动作 $key")
             }
+            val receipt = result.getJSONObject("data")
+            if (record.getString("kind") == "vote") check(
+                receipt.optLong("voteId") == record.getLong("voteId") && receipt.optInt("userOption") == record.getInt("option")
+            ) { "投票回执与本次投票或选项不符 raw=${rpc.safeResponse(result)}" }
+            logInfo("${record.getString("kind")}[$key]提交成功")
+            logReward(record.getString("kind"), receipt)
+            return receipt
         }
 
         private fun confirm(key: String, record: JSONObject) {
-            record.put("confirmed", true)
-            save()
             if (record.optString("day") == day()) AccountSessionCoordinator.withCurrentSession(identity) {
                 when (record.optString("kind")) {
                     "vote" -> Status.setFlagToday(StatusFlags.FLAG_THREE_HOURS_VOTE_DONE, expectedUserId = identity.userId)
@@ -463,7 +404,6 @@ internal object ThreeHours {
                 "vote" -> completed.put(key, true)
                 "wish" -> if (record.getString("wishType") != "DAILY") completed.put(key, true)
             }
-            pending.remove(key)
             save()
             logInfo("已确认 ${record.optString("kind")}[$key]")
         }
