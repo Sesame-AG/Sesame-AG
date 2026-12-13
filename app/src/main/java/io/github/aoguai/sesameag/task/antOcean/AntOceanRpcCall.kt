@@ -119,6 +119,14 @@ object AntOceanRpcCall {
     }
 
     @JvmStatic
+    fun collectAiFishEnergy(bubbleIds: JSONArray, userId: String): String = RequestManager.requestString(
+        "alipay.antmember.forest.h5.collectEnergy",
+        JSONArray().put(JSONObject().put("bizType", "yubeizan").put("bubbleIds", bubbleIds)
+            .put("channel", "aifish").put("source", SOURCE_AI_FISH)
+            .put("uniqueId", getUniqueId()).put("userId", userId)).toString(),
+    )
+
+    @JvmStatic
     fun drawAiFish(imgId: String, imgUrl: String, penCount: Int, colorCount: Int): String {
         return RequestManager.requestString(
             "alipay.antaifish.h5.drawFish",
