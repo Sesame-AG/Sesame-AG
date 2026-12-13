@@ -37,6 +37,16 @@ object AntMemberYebExpGoldRpcCall {
         JSONArray().put(JSONObject().put("modeFlag", modeFlag)).toString()
     )
 
+    fun signupYebExpGoldIndexTask(taskId: String, config: JSONObject): String = RequestManager.requestString(
+        "com.alipay.yebscenebff.promosdk2024.task.trigger",
+        JSONArray().put(JSONObject()
+            .put("context", JSONObject())
+            .put("outBizNo", "$taskId-${System.currentTimeMillis()}")
+            .put("playActionCode", config.getString("triggerTaskCode"))
+            .put("playEntrance", config.getString("playEntrance"))
+            .put("taskId", taskId)).toString()
+    )
+
     fun completeYebExpGoldIndexTask(taskId: String, config: JSONObject): String {
         val args = JSONObject()
             .put("context", JSONObject())
