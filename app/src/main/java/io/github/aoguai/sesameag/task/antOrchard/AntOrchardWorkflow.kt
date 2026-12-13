@@ -3,13 +3,17 @@ package io.github.aoguai.sesameag.task.antOrchard
 
 import io.github.aoguai.sesameag.data.Status
 import io.github.aoguai.sesameag.data.StatusFlags
-import io.github.aoguai.sesameag.util.GameTask
-import io.github.aoguai.sesameag.task.common.NonDurationGameTask
+import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
+
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.TaskBlacklist
 import org.json.JSONObject
 
-internal suspend fun AntOrchard.runOrchardRewardWorkflow(indexJson: JSONObject, userId: String) {
+internal suspend fun AntOrchard.runOrchardRewardWorkflow(
+    indexJson: JSONObject,
+    userId: String,
+    dailyState: TaskFlowExecutionState,
+) {
     tryReceiveSpreadManureActivityAward(indexJson)
 
     if (receiveSevenDayGift.value == true) {
@@ -22,102 +26,14 @@ internal suspend fun AntOrchard.runOrchardRewardWorkflow(indexJson: JSONObject, 
 
     extraInfoGet("entry")
 
-    indexJson.optJSONObject("goldenEggInfo")?.let { initialEggInfo ->
-        var actionKey = "goldenEgg"
-        try {
-            var eggInfo = initialEggInfo
-            val attemptedSnapshots = mutableSetOf<String>()
-            while (!io.github.aoguai.sesameag.hook.ApplicationHookConstants.isOffline()) {
-                val unsmashed = eggInfo.getInt("unsmashedGoldenEggs")
-                val smashed = eggInfo.optInt("smashedGoldenEggs", -1)
-                val limit = eggInfo.optInt("goldenEggLimit", -1)
-                if (unsmashed < 0 || unsmashed == 0 && (smashed < 0 || limit < 0 || smashed >= limit)) break
-                actionKey = if (unsmashed > 0) "smashedGoldenEgg" else "goldenEgg"
-                if (TaskBlacklist.isTaskInBlacklist(getName(), actionKey)) break
-                if (!attemptedSnapshots.add("$smashed:$unsmashed:$limit")) {
-                    Log.error("AntOrchard", "金蛋数量回到已处理状态，本日停止该动作：$actionKey")
-                    TaskBlacklist.addToBlacklist(getName(), actionKey, if (unsmashed > 0) "农场砸金蛋" else "农场金蛋游戏")
-                    io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordFlow(
-                        io.github.aoguai.sesameag.task.common.TaskFlowExecutionState(), getName(), "农场金蛋",
-                        io.github.aoguai.sesameag.task.common.TaskFlowRunResult(
-                            false, false, false, 1, actionAttempted = true, failureCount = 1,
-                        ),
-                    )
-                    break
-                }
-                if (unsmashed > 0) {
-                    // 砸蛋失败或其成功后查询失败都立即结束，禁止外层再次回查。
-                    if (!smashedGoldenEgg(unsmashed)) {
-                        TaskBlacklist.addToBlacklist(getName(), actionKey, "农场砸金蛋")
-                        io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
-                        break
-                    }
-                } else {
-                    val action = NonDurationGameTask.advance(
-                        GameTask.Orchard_ncscc, channel = GameTask.Orchard_ncscc.channel,
-                        detail = "sceneCode=ORCHARD taskId=goldenEgg", logger = Log::orchard,
-                        confirmProgress = {
-                            val response = JSONObject(AntOrchardRpcCall.orchardIndex())
-                            val current = response.optJSONObject("goldenEggInfo")
-                            if (response.optString("resultCode") != "100" ||
-                                current == null || !current.has("unsmashedGoldenEggs")
-                            ) {
-                                Log.error("AntOrchard", "金蛋上报后首页状态查询失败:$response")
-                                null
-                            } else current.optInt("unsmashedGoldenEggs") > unsmashed ||
-                                current.has("smashedGoldenEggs") && current.has("goldenEggLimit") &&
-                                current.optInt("smashedGoldenEggs") >= current.optInt("goldenEggLimit")
-                        },
-                    )
-                    if (action.failureType != null) {
-                        TaskBlacklist.addToBlacklist(getName(), actionKey, "农场金蛋游戏")
-                        Log.error("AntOrchard", "金蛋游戏动作失败或未达业务进度 code=${action.code} ${action.message} raw=${action.raw}")
-                        io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordFlow(
-                            io.github.aoguai.sesameag.task.common.TaskFlowExecutionState(), getName(), "农场金蛋游戏",
-                            io.github.aoguai.sesameag.task.common.TaskFlowRunResult(
-                                false, false, action.stopCurrentRound, 1, actionAttempted = action.submissionStarted != false,
-                                failureCount = 1,
-                            ),
-                        )
-                        break
-                    }
-                    if (action.stopCurrentRound) return
-                    if (action.submissionStarted == false || !action.refreshAfterAction) break
-                }
-                val refreshedIndex = JSONObject(AntOrchardRpcCall.orchardIndex())
-                if (refreshedIndex.optString("resultCode") != "100") {
-                    Log.error("AntOrchard", "金蛋动作后首页回查失败 raw=$refreshedIndex")
-                    TaskBlacklist.addToBlacklist(getName(), actionKey, if (actionKey == "goldenEgg") "农场金蛋游戏" else "农场砸金蛋")
-                    io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
-                    break
-                }
-                val refreshedEggInfo = refreshedIndex.optJSONObject("goldenEggInfo")
-                if (refreshedEggInfo == null || !refreshedEggInfo.has("unsmashedGoldenEggs")) {
-                    Log.error("AntOrchard", "金蛋动作后首页回查缺少goldenEggInfo.unsmashedGoldenEggs")
-                    TaskBlacklist.addToBlacklist(getName(), actionKey, if (actionKey == "goldenEgg") "农场金蛋游戏" else "农场砸金蛋")
-                    io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
-                    break
-                }
-                eggInfo = refreshedEggInfo
-            }
-        } catch (t: Throwable) {
-            if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
-            if (!io.github.aoguai.sesameag.hook.ApplicationHookConstants.isOffline()) {
-                io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.ensureCurrent()
-                TaskBlacklist.addToBlacklist(getName(), actionKey, if (actionKey == "goldenEgg") "农场金蛋游戏" else "农场砸金蛋")
-                io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
-            }
-            Log.printStackTrace("AntOrchard", "金蛋奖励处理异常:", t)
-        }
-    }
+    doOrchardGameCenterTasks()
 
     if (receiveOrchardTaskAward.value == true) {
         syncTaobaoLimitBalloon()
-        doOrchardDailyTask(userId)
-        doOrchardGameCenterTasks()
+        doOrchardDailyTask(userId, dailyState)
         doOrchardHomeGameTasks()
         receiveLeyuanDailyTaskAwards()
-        runCampTakeover()
+        runCampTakeover(dailyState)
     }
 
     if (orchardChouChouLe.value == true) {
@@ -130,12 +46,12 @@ internal suspend fun AntOrchard.runOrchardRewardWorkflow(indexJson: JSONObject, 
         receiveOrchardVisitAward()
     }
 
-    limitedTimeChallenge()
+    limitedTimeChallenge(dailyState)
 }
 
-internal fun AntOrchard.runOrchardCultivationWorkflow() {
+internal fun AntOrchard.runOrchardCultivationWorkflow(dailyState: TaskFlowExecutionState) {
     if ((orchardSpreadManureCountMain.value ?: 0) != 0 || (orchardSpreadManureCountYeb.value ?: 0) != 0) {
-        orchardSpreadManure()
+        orchardSpreadManure(dailyState)
         tryReceiveSpreadManureActivityAwardByQueryIndex()
     }
 

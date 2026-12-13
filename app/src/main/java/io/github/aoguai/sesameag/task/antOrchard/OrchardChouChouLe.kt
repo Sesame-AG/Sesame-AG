@@ -26,7 +26,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 private const val TAG = "OrchardChouChouLe"
 private const val ACTIVITY_STATE_KEY = "orchard_draw_activity"
 
-internal fun AntOrchard.runOrchardChouChouLe(userId: String): TaskExecutionOutcome {
+internal fun AntOrchard.runOrchardChouChouLe(userId: String, rewardsOnly: Boolean = false): TaskExecutionOutcome {
     try {
         require(userId.isNotBlank()) { "农场抽抽乐缺少 userId" }
         if (ApplicationHookConstants.isOffline()) return TaskExecutionOutcome.CANCELLED
@@ -34,7 +34,7 @@ internal fun AntOrchard.runOrchardChouChouLe(userId: String): TaskExecutionOutco
         val dataStore = UserDataStoreManager.getInstance(userId)
             ?: throw IllegalStateException("农场抽抽乐账号存储不可用")
         val activityState = dataStore.get(ACTIVITY_STATE_KEY, String::class.java)?.let(::JSONObject) ?: JSONObject()
-        val adapter = OrchardDrawTaskFlowAdapter(this, dataStore, activityState)
+        val adapter = OrchardDrawTaskFlowAdapter(this, dataStore, activityState, rewardsOnly)
         if (!adapter.isActivityActive() && !adapter.shouldProbeNewRound()) return TaskExecutionOutcome.SKIPPED
         val entry = JSONObject(AntOrchardRpcCall.enterDrawActivity())
         adapter.recordActivityResponse(entry)
@@ -111,6 +111,7 @@ private class OrchardDrawTaskFlowAdapter(
     private val orchard: AntOrchard,
     private val dataStore: UserDataStore,
     private val activityState: JSONObject,
+    private val rewardsOnly: Boolean,
 ) : TaskFlowAdapter {
     override val moduleName: String = "芭芭农场"
     override val flowName: String = "农场抽抽乐任务"
@@ -208,6 +209,9 @@ private class OrchardDrawTaskFlowAdapter(
         }
         return items
     }
+
+    override fun shouldSkip(item: TaskFlowItem): Boolean =
+        rewardsOnly && mapPhase(item) != TaskFlowPhase.REWARD_READY
 
     override fun mapPhase(item: TaskFlowItem): TaskFlowPhase =
         when (item.status) {
