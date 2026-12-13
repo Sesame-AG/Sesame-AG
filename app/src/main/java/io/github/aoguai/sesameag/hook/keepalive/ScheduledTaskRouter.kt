@@ -245,6 +245,7 @@ object ScheduledTaskRouter {
         if (schedule.kind == PersistentScheduleKind.MODULE_CHILD) {
             val payload = payloadOf(schedule)
             val childKind = payload.optString("child_kind")
+            // 禁止旧提交回查；失败、空回包或无进展不能恢复它们，也不能换 kind 重新登记续接。
             if (childKind in setOf("forest_game_confirmation", GoldenBeanTreasure.PERSISTENT_CHILD_KIND, "sesame_confirmation") ||
                 childKind == AntOrchard.PERSISTENT_CHILD_KIND && payload.optString("action") in setOf("game_center", "camp") ||
                 childKind == AntFarm.PERSISTENT_CHILD_KIND && payload.optString("group") == "GAME" ||

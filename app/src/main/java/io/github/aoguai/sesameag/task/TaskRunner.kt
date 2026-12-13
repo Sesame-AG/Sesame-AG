@@ -41,9 +41,9 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 统一任务调度：管理模块执行顺序、并发、超时、取消和执行结果。
@@ -68,7 +68,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     private val cancelledCount = AtomicInteger(0)
     private val deferredCount = AtomicInteger(0)
     private val allTasksSucceeded = AtomicBoolean(true)
-    private val taskExecutionTimes = ConcurrentHashMap<String, Long>()
+    private val timedTaskCount = AtomicInteger(0)
+    private val executionTimeMs = AtomicLong(0L)
+    private val schedulingWaitMs = AtomicLong(0L)
     private var runSessionOwnerUserId: String? = null
     private var runSessionEpoch: Long = 0L
     private var maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY
@@ -82,7 +84,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         isFirst: Boolean = true,
         rounds: Int = BaseModel.taskExecutionRounds.value ?: 1
     ) = coroutineScope { // 使用 coroutineScope 创建子作用域
-        val startTime = System.currentTimeMillis()
+        val startTime = SystemClock.elapsedRealtime()
+        var finishedNormally = false
         val activeSession = AccountSessionCoordinator.currentSession()
         runSessionOwnerUserId = activeSession?.userId
         runSessionEpoch = activeSession?.sessionEpoch ?: 0L
@@ -150,7 +153,7 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                     Status.setFlagToday(StatusFlags.FLAG_ONCE_DAILY_FINISHED)
                 }
             }
-
+            finishedNormally = finalCheck is AccountSessionCheck.Current && !ApplicationHookConstants.isOffline()
         } catch (e: CancellationException) {
             allTasksSucceeded.set(false)
             Log.record(TAG, "🚫 任务流程被取消")
@@ -161,14 +164,14 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         } finally {
             val finalSessionCheck = runSessionCheck()
             if (finalSessionCheck is AccountSessionCheck.Current) {
-                scheduleNext()
+                scheduleNext(finishedNormally)
             } else {
                 Log.record(
                     TAG,
                     "⏭ ${runSessionCheckDescription(finalSessionCheck)}，跳过下次调度 owner=$runSessionOwnerUserId session=$runSessionEpoch",
                 )
             }
-            printExecutionSummary(startTime, System.currentTimeMillis())
+            printExecutionSummary(startTime, SystemClock.elapsedRealtime())
         }
     }
 
@@ -176,7 +179,7 @@ class CoroutineTaskRunner(allModels: List<Model>) {
      * 执行一轮任务 (并发模式)
      */
     private suspend fun executeRound(round: Int, totalRounds: Int, status: CustomSettings.OnceDailyStatus) = coroutineScope {
-        val roundStartTime = System.currentTimeMillis()
+        val roundStartTime = SystemClock.elapsedRealtime()
         val roundSessionCheck = runSessionCheck()
         if (roundSessionCheck !is AccountSessionCheck.Current) {
             logSessionInvalid("round_$round", roundSessionCheck)
@@ -236,7 +239,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                 if (readyTasks.isEmpty()) continue
 
                 pendingTasks.removeAll(readyTasks)
-                val jobs = scheduleTaskBatch(round, totalRounds, readyBatchIndex + 1, taskBatches.size, readyTasks)
+                val jobs = scheduleTaskBatch(
+                    round, totalRounds, readyBatchIndex + 1, taskBatches.size, readyTasks, roundStartTime,
+                )
                 readyTasks.zip(jobs).forEach { (task, job) -> runningTasks[task] = job }
             }
 
@@ -249,7 +254,7 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         }
         runningTasks.values.joinAll()
 
-        val roundTime = System.currentTimeMillis() - roundStartTime
+        val roundTime = SystemClock.elapsedRealtime() - roundStartTime
         Log.record(TAG, "✅ [第 $round/$totalRounds 轮] 结束，耗时: ${roundTime}ms")
     }
 
@@ -258,7 +263,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         totalRounds: Int,
         batchIndex: Int,
         totalBatches: Int,
-        tasks: List<ModelTask>
+        tasks: List<ModelTask>,
+        roundStartTime: Long,
     ): List<Job> {
         if (tasks.isEmpty()) {
             return emptyList()
@@ -296,7 +302,7 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                     Log.record(TAG, "⏸ 任务 ${task.getName()} 因手动模式启动而中止")
                     return@async
                 }
-                executeSingleTask(task, round)
+                executeSingleTask(task, round, roundStartTime)
             }
         }
     }
@@ -417,10 +423,10 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     /**
      * 执行单个任务
      */
-    private suspend fun executeSingleTask(task: ModelTask, round: Int) {
+    private suspend fun executeSingleTask(task: ModelTask, round: Int, roundStartTime: Long) {
         val taskName = task.getName() ?: "未知任务"
         val taskId = "$taskName-R$round"
-        val startTime = System.currentTimeMillis()
+        var startedAt: Long? = null
 
         val taskSessionCheck = runSessionCheck()
         if (taskSessionCheck !is AccountSessionCheck.Current) {
@@ -471,7 +477,8 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                 return
             }
 
-            Log.record(TAG, "▶️ 启动: $taskId")
+            startedAt = SystemClock.elapsedRealtime()
+            Log.record(TAG, "▶️ 启动: $taskId (轮内调度等待: ${startedAt - roundStartTime}ms)")
 
             val job = task.startTask(force = false, rounds = 1)
             executionJob = job
@@ -490,17 +497,12 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                     }
                 }
             }
-            recordTaskOutcome(taskId, startTime, outcome)
+            recordTaskOutcome(taskId, roundStartTime, startedAt, outcome)
         } catch (e: CancellationException) {
-            allTasksSucceeded.set(false)
-            cancelledCount.incrementAndGet()
-            Log.record(TAG, "⏸ 任务取消: $taskId (${e.message})")
+            recordTaskOutcome(taskId, roundStartTime, startedAt, TaskExecutionOutcome.CANCELLED, e.message)
             throw e
         } catch (e: Exception) {
-            val time = System.currentTimeMillis() - startTime
-            allTasksSucceeded.set(false)
-            failureCount.incrementAndGet()
-            Log.error(TAG, "❌ 失败: $taskId (${e.message})")
+            recordTaskOutcome(taskId, roundStartTime, startedAt, TaskExecutionOutcome.FAILED, e.message)
             if (executionJob != null) throw e
         } finally {
             if (releaseOnReturn) limiter.release()
@@ -552,40 +554,57 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         }
     }
 
-    private fun recordTaskOutcome(taskId: String, startTime: Long, result: TaskExecutionOutcome) {
-        val time = System.currentTimeMillis() - startTime
-        val outcome = if (result != TaskExecutionOutcome.FAILED &&
+    private fun recordTaskOutcome(
+        taskId: String,
+        roundStartTime: Long,
+        startedAt: Long?,
+        result: TaskExecutionOutcome,
+        message: String? = null,
+    ) {
+        val endTime = SystemClock.elapsedRealtime()
+        val outcome = if (result != TaskExecutionOutcome.FAILED && result != TaskExecutionOutcome.CANCELLED &&
             (runSessionCheck() !is AccountSessionCheck.Current || ApplicationHookConstants.isOffline())
         ) TaskExecutionOutcome.CANCELLED else result
         if (outcome != TaskExecutionOutcome.SUCCESS) allTasksSucceeded.set(false)
+        val timing = if (startedAt == null) {
+            "未启动，调度等待: ${endTime - roundStartTime}ms"
+        } else {
+            val elapsed = endTime - startedAt
+            if (result != TaskExecutionOutcome.SKIPPED) {
+                timedTaskCount.incrementAndGet()
+                executionTimeMs.addAndGet(elapsed)
+                schedulingWaitMs.addAndGet(startedAt - roundStartTime)
+            }
+            "耗时: ${elapsed}ms"
+        }
+        val reason = message?.let { "，原因: $it" }.orEmpty()
         when (outcome) {
             TaskExecutionOutcome.SUCCESS -> {
                 successCount.incrementAndGet()
-                taskExecutionTimes[taskId] = time
-                Log.record(TAG, "✅ 完成: $taskId (耗时: ${time}ms)")
+                Log.record(TAG, "✅ 完成: $taskId ($timing)")
             }
             TaskExecutionOutcome.FAILED -> {
                 failureCount.incrementAndGet()
-                Log.error(TAG, "❌ 执行失败: $taskId (耗时: ${time}ms)，详见任务错误记录")
+                Log.error(TAG, "❌ 执行失败: $taskId ($timing)$reason，详见任务错误记录")
             }
             TaskExecutionOutcome.SKIPPED -> {
                 skippedCount.incrementAndGet()
-                Log.record(TAG, "⏭ 未执行: $taskId (耗时: ${time}ms)")
+                Log.record(TAG, "⏭ 未执行: $taskId ($timing)")
             }
             TaskExecutionOutcome.CANCELLED -> {
                 cancelledCount.incrementAndGet()
-                Log.record(TAG, "⏸ 中断: $taskId (耗时: ${time}ms)")
+                Log.record(TAG, "⏸ 中断: $taskId ($timing)$reason")
             }
             TaskExecutionOutcome.DEFERRED -> {
                 deferredCount.incrementAndGet()
-                Log.record(TAG, "⏳ 待续接: $taskId (耗时: ${time}ms)")
+                Log.record(TAG, "⏳ 待续接: $taskId ($timing)")
             }
         }
     }
 
-    private fun scheduleNext() {
+    private fun scheduleNext(finishedNormally: Boolean) {
         try {
-            ApplicationHook.scheduleNextExecutionInternal(System.currentTimeMillis())
+            ApplicationHook.scheduleNextExecutionInternal(System.currentTimeMillis(), afterNormalRun = finishedNormally)
             if (ApplicationHook.nextExecutionTime > 0L) {
                 Log.record(TAG, "📅 下次主轮询计划: ${TimeUtil.getCommonDate(ApplicationHook.nextExecutionTime)}")
             }
@@ -601,7 +620,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
         cancelledCount.set(0)
         deferredCount.set(0)
         allTasksSucceeded.set(true)
-        taskExecutionTimes.clear()
+        timedTaskCount.set(0)
+        executionTimeMs.set(0L)
+        schedulingWaitMs.set(0L)
     }
 
     private fun runSessionCheck(): AccountSessionCheck =
@@ -635,13 +656,15 @@ class CoroutineTaskRunner(allModels: List<Model>) {
     @SuppressLint("DefaultLocale")
     private fun printExecutionSummary(startTime: Long, endTime: Long) {
         val totalTime = endTime - startTime
-        val avgTime = if (taskExecutionTimes.isNotEmpty()) taskExecutionTimes.values.average() else 0.0
+        val count = timedTaskCount.get()
 
         Log.summary(TAG, "=== 执行统计 (并发模式) ===")
         Log.summary(TAG, "总耗时: ${totalTime}ms")
         Log.summary(TAG, "成功: ${successCount.get()} | 失败: ${failureCount.get()} | 跳过: ${skippedCount.get()} | 中断: ${cancelledCount.get()} | 待续接: ${deferredCount.get()}")
-        if (taskExecutionTimes.isNotEmpty()) {
-            Log.summary(TAG, "平均耗时: %.0fms".format(avgTime))
+        if (count > 0) {
+            val elapsed = executionTimeMs.get()
+            Log.summary(TAG, "计时模块: $count | 执行累计: ${elapsed}ms | 平均耗时: %.0fms".format(elapsed.toDouble() / count))
+            Log.summary(TAG, "轮内调度等待累计: ${schedulingWaitMs.get()}ms（从轮次开始到模块启动，各模块可重叠）")
         }
 
         val nextTime = ApplicationHook.nextExecutionTime

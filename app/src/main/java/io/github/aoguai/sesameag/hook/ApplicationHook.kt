@@ -1114,9 +1114,14 @@ class ApplicationHook {
             }
         }
 
-        fun scheduleNextExecutionInternal(baseTime: Long, preservedPoll: PersistentSchedule? = null) {
+        fun scheduleNextExecutionInternal(
+            baseTime: Long,
+            preservedPoll: PersistentSchedule? = null,
+            afterNormalRun: Boolean = false,
+        ) {
             try {
-                checkInactiveTime()
+                // 主流程返回前就会安排下次轮询，外层此时还没有记录本轮结束时间。
+                if (!afterNormalRun) checkInactiveTime()
                 val interval = (checkInterval.value ?: 0).toLong()
                 var triggerAt = baseTime + interval
                 var precision = PersistentSchedulePrecisionPolicy.FLEXIBLE_POLL
@@ -1742,8 +1747,9 @@ class ApplicationHook {
 
         // --- 杂项方法 ---
         private fun checkInactiveTime() {
-            if (lastExecTime == 0L) return
-            val inactiveTime: Long = System.currentTimeMillis() - lastExecTime
+            val startedAt = lastExecTime
+            if (startedAt == 0L) return
+            val inactiveTime = System.currentTimeMillis() - maxOf(startedAt, mainTaskRunCompletedAtMs)
             if (inactiveTime > ApplicationHookConstants.MAX_INACTIVE_TIME) {
                 record(TAG, "⚠️ 检测到长时间未执行(" + inactiveTime / 60000 + "m)，重新登录")
                 reOpenApp()
