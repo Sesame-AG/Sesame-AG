@@ -46,16 +46,7 @@ private val orchardDefaultBlacklist =
         "ORCHARD_NORMAL_JIUYIHUISHOU_VISIT", // 旧衣服回收
         "ORCHARD_NORMAL_SHOUJISHUMAHUISHOU", // 数码回收
         "ORCHARD_NORMAL_AQ_XIAZAI", // 下载蚂蚁阿福看健康攻略
-        "ncflzhrw51", // 去游戏中心抢金条：不支持rpc调用
         "ANTFARM_ORCHARD_NORMAL_YITAO", // 逛一逛一淘
-        "ORCHARD_NCLY_ZH_JHWG_V3",
-        "ORCHARD_NORMAL_NCLY_SJWY",
-        "ORCHARD_NCLY_ZH_WGDS",
-        "ORCHARD_NCLY_ZH_SC33T_fb",
-        "ORCHARD_NCLY_ZH_BWXRK_V3", // 主线通关任务，finishTask 明确返回 400000040
-        "ORCHARD_NCLY_ZH_TMXZ", // 副本任务，finishTask 明确返回 400000040
-        "ORCHARD_NCLY_ZH_XWDSH_fb", // 合成任务，finishTask 明确返回 400000040
-        "ORCHARD_NCLY_ZH_KGZJ_fb", // 合成任务，finishTask 明确返回 400000040
         "ORCHARD_NORMAL_KUAISHOU_MAX", // 跨应用访问，当前 finishTask 返回 400000040
         "ORCHARD_NORMAL_AQ_FANGWEN_NEW", // 阿福所属访问，当前 finishTask 返回 400000040
         "ORCHARD_NORMAL_JIEBEI_CGCKJBED", // 借呗所属业务，当前 finishTask 返回 400000040
@@ -96,11 +87,19 @@ private val farmDefaultBlacklist =
         "MYZY_pay_IPccl_jhwg", // 游戏充值得10次抽抽乐机会，需真实支付
         "MYZY_pay_rcccl_fkssj", // 游戏充值并消费，需真实支付
         "MYZY_pay_IPccl_fkssj", // 游戏充值并消费，需真实支付
+        "MYZY_pay_rcccl_bwxrk", // 日常抽抽乐，需充值并消费
+        "MYZY_pay_IPccl_bwxrk", // IP 抽抽乐，需充值并消费
         "MYZY_pay_xjsl_yblb", // 游戏充值任务，需真实支付
+        "MYZY_pay_xjsl_xddq", // 限时游戏充值得240克饲料
+        "MYZY_pay_xjsl_qyj", // 玩青云诀充值任意金额
         "AI_KITCHEN_PAY_YBLB", // 游戏充值任务，需真实支付
+        "AI_KITCHEN_PAY_QYJZFM", // 青云诀之伏魔充值≥6元
+        "ANTFARM_pay_6", // 小鸡乐园，任意游戏单笔充值≥6元
         "antfarm_pay_task_wdhysj_ccl", // 游戏充值得10次抽抽乐机会，需真实支付
         "ipccl_pay_ah_wdhy_ahsj_1y_ah", // 游戏充值得10次抽抽乐机会，需真实支付
         "20251118_chouchoulechoukuan2|伸出援手，点亮希望", // 装扮抽抽乐公益捐赠任务
+        "20260525_chouchoulechoukuan2", // 日常抽抽乐公益捐赠
+        "IP_chouchoule_juankuan", // IP 抽抽乐公益捐赠
         "innerAction:DONATION", // 装扮抽抽乐公益捐赠任务动作
         "categorizationSecondLevel:Public_Welfare_Behavior", // 装扮抽抽乐公益行为分类
         "categorizationThirdLevel:Public_Welfare_Behavior", // 装扮抽抽乐公益行为分类
@@ -118,17 +117,11 @@ private val farmDefaultBlacklist =
         "线上支付",
     )
 
-private val oceanDefaultBlacklist =
-    setOf(
-        "BWXRK_QDRW_HAIYANG",
-        "AIFISH_ZHUANHUA_MHXCZ", // aiFishFinishTask 返回 400000040，当前任务类型不支持
-        "FKSSJ_QDRW_AIFISH", // 游戏签到所属动作未接通，aiFishFinishTask 返回 400000040
-    )
+private val oceanDefaultBlacklist = emptySet<String>()
 
 private val forestDefaultBlacklist =
     setOf(
         // 蚂蚁森林
-        "ANTFOREST_2021004173661702_ST_XR", // 常规招募3次，finishTaskopengreen 返回 400000040
         "ENERGY_XUANJIAO_huanbaobei环保杯",
         "ENERGY_XUANJIAO_zhiyinshui直饮水",
         "ENERGY_XUANJIAO_dianzibaodan电子保单",

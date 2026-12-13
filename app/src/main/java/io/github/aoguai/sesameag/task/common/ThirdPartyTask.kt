@@ -19,8 +19,7 @@ object ThirdPartyTask {
         "ANTORCHARD_DRAW_TIMES", "ANTFOREST_ACTIVITY_DRAW_TASK", "FUGUO", "ORCHARD",
         "ANTFOREST_VITALITY_TASK", "ANTFARM_ORCHARD_TASK_V2", "ANTORCHARD_DRAW_TIMES_TASK",
         "ANTFOREST_NORMAL_DRAW_TASK", "FOREST_CONTINUOUS_COLLECT_ENERGY_7", "2026cc_1000lyb_A&h",
-        "ANTFARM_pay_6", "20260525_chouchoulechoukuan2", "IP_chouchoule_juankuan", "HEART_DONATE",
-        "HEART_DONATION_ADVANCED_FOOD_V2", "MYZY_pay_xjsl_xddq", "monthlyCard", "freeze",
+        "monthlyCard", "freeze",
     )
 
     data class Contract(val sceneCode: String, val taskType: String, val token: String, val api: String)

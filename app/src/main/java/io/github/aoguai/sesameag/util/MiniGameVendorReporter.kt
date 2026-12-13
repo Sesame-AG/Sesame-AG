@@ -7,6 +7,7 @@ import io.github.aoguai.sesameag.hook.ApplicationHook
 import io.github.aoguai.sesameag.hook.internal.AlipayMiniMarkHelper
 import io.github.aoguai.sesameag.hook.internal.AuthCodeHelper
 import io.github.aoguai.sesameag.hook.rpc.capture.RpcTrafficCapture
+import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
 import io.github.aoguai.sesameag.util.maps.UserMap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,6 +34,7 @@ import java.util.concurrent.CancellationException
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /** 厂商单次登录及动作协议。批次、账号会话和业务回查由 GameTask 管理。 */
@@ -83,7 +85,7 @@ object MiniGameVendorReporter {
                 val root = if (sdk == "qmhd87") qmhdJson(response) else JSONObject(response)
                 val json = if (sdk == "tuyoo") root?.optJSONObject("result") ?: root else root
                 if (json != null) {
-                    for (key in arrayOf("code", "errorCode", "resultCode", "errcode", "status")) {
+                    for (key in arrayOf("code", "errorCode", "errCode", "resultCode", "errcode", "err_code", "res", "status")) {
                         if (!json.isNull(key)) resultCode = json.optString(key)
                         if (resultCode.isNotEmpty()) break
                     }
@@ -217,6 +219,9 @@ object MiniGameVendorReporter {
                 "mmhygame" -> reportMmhygame(meta, appId, action, authCode, headers)
                 "trueplay" -> reportTrueplay(meta, appId, action, authCode, headers)
                 "igame58", "aaIgame58" -> reportIgame58(meta, appId, action, authCode, headers)
+                "beautifulgarden" -> reportMoxigame(meta, appId, action, authCode, headers)
+                "sheep" -> reportSheep(meta, appId, action, authCode, headers)
+                "vigame" -> reportVigame(meta, appId, action, authCode, headers)
                 "soulgame" -> reportSoulgame(meta, appId, action, authCode, headers)
                 "qxygame" -> reportQxygame(meta, appId, action, authCode, headers)
                 "mihuangame" -> reportMihuangame(meta, appId, action, authCode, headers)
@@ -229,14 +234,20 @@ object MiniGameVendorReporter {
                 "tuyoo" -> loginTuyoo(meta, appId, authCode, headers)
                 "yxmys" -> loginYxmys(meta, appId, authCode, headers)
                 "shryou" -> reportShryou(meta, appId, action, gameSession, headers)
-                else -> return state.result(false, "厂商动作协议尚未实现：${game.sdk}")
+                else -> return state.result(
+                    false, "厂商动作协议尚未实现：${game.sdk}", TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE.name,
+                )
             }
             state.requireCurrent()
             return state.result(success, if (success) "" else "厂商登录或上报失败")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return state.result(false, "请求异常：${e.message}")
+            if (e is InterruptedException) throw e
+            return state.result(
+                false, "请求异常：${e.message}",
+                if (e is java.io.IOException) TaskRpcFailureType.RETRYABLE_RPC.name else "",
+            )
         } finally {
             REQUEST.remove()
         }
@@ -1026,34 +1037,158 @@ object MiniGameVendorReporter {
         return md5(site + sb + siteKey).lowercase(Locale.ROOT)
     }
 
-    /** igame58（货柜消消消等）：GET getOpenId 换 openid → POST ali/action/submit。 */
+    /** igame58：getOpenId → 服务端会话 → ali/action/submit。 */
     private fun reportIgame58(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
         val loginUrl = tableUrl(appId, "login", 0, "")
         val submitUrl = tableUrl(appId, "submit", 0, "")
         if (loginUrl.isEmpty() || submitUrl.isEmpty()) return false
-        val umid = param(appId, "umid")
-        val query = StringBuilder("?code=").append(URLEncoder.encode(authCode, "UTF-8")).append("&channel=zhifubao&platform=0")
-        if (umid.isNotEmpty()) query.append("&umid=").append(URLEncoder.encode(umid, "UTF-8"))
-        val platformHeaders = LinkedHashMap(headers)
-        platformHeaders["platform"] = "0"
-        platformHeaders["channel"] = "zhifubao"
-        if (umid.isNotEmpty()) platformHeaders["umid"] = umid
-        val loginResp = request("GET", loginUrl + query, "", platformHeaders)
-        val openId = findString(loginResp, "openId", "openid", "open_id", "data")
-        if (openId.isEmpty()) return false
-        val jsonHeaders = LinkedHashMap(platformHeaders)
+        val jsonHeaders = LinkedHashMap(headers)
         jsonHeaders["content-type"] = "application/json; charset=utf-8"
-        jsonHeaders["device"] = "{}"
+        jsonHeaders["platform"] = "1"
+        jsonHeaders["channel"] = "zhifubao"
+        jsonHeaders["uuid"] = randomHex(32)
+        param(appId, "umid").takeIf(String::isNotEmpty)?.let { jsonHeaders["umid"] = it }
+        val loginResp = request("GET", loginUrl + "?code=" + URLEncoder.encode(authCode, "UTF-8"), "", jsonHeaders)
+        val openId = findString(loginResp, "openId", "openid", "open_id")
+        if (openId.isEmpty()) return false
+        val versionCode = param(appId, "gameVersion").ifEmpty { "26" }
         jsonHeaders["openid"] = openId
-        jsonHeaders["usertag"] = ""
-        jsonHeaders["uuid"] = UUID.randomUUID().toString().replace("-", "")
-        jsonHeaders["versioncode"] = "0"
+        jsonHeaders["device"] = "{}"
+        jsonHeaders["versionCode"] = versionCode
+        jsonHeaders["appid"] = appId
+        val origin = URL(loginUrl).let { "${it.protocol}://${it.authority}" }
+        val session = request("GET", "$origin/mini/login/login?dataVersion=0&gameVersion=$versionCode" +
+            "&newArchiveVersion=1&time=${System.currentTimeMillis()}", "", jsonHeaders)
+        val serverUuid = findString(session, "uuid")
+        if (serverUuid.isEmpty()) return false
+        jsonHeaders["uuid"] = serverUuid
+        findString(session, "serverVersion").takeIf { it.toIntOrNull() != null }
+            ?.let { jsonHeaders["versionCode"] = it }
         val report = JSONObject().put("actionCode", action).put("actionFinishChannel", meta.channel)
-            .put("channel", "zhifubao").put("platform", 0)
-        if (umid.isNotEmpty()) report.put("umid", umid)
         REQUEST.get()!!.reporting = true
-        val resp = post(submitUrl, report.toString(), jsonHeaders)
-        return JSONObject(resp).optString("code") == "0" || JSONObject(resp).optBoolean("success")
+        val response = JSONObject(post(submitUrl, report.toString(), jsonHeaders))
+        return when (response.optString("code")) {
+            "200" -> response.optJSONObject("data")?.optString("code") in setOf("10000", "0")
+            "0" -> true
+            else -> response.optBoolean("success")
+        }
+    }
+
+    private fun reportMoxigame(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val jsonHeaders = LinkedHashMap(headers).apply { put("content-type", "application/json") }
+        val auth = JSONObject(post(param(appId, "authUrl"),
+            JSONObject().put("code", authCode).put("appid", appId).toString(), jsonHeaders))
+        val middle = auth.optJSONObject("data") ?: return false
+        if (auth.optInt("code", -1) != 0) return false
+        val inner = middle.optJSONObject("data")
+        val uid = inner?.optString("uid").orEmpty()
+            .ifEmpty { inner?.optString("userid").orEmpty() }
+            .ifEmpty { inner?.optJSONObject("detail")?.optString("unionid").orEmpty() }
+            .ifEmpty { UserMap.currentUid.orEmpty() }
+        if (uid.isEmpty()) return false
+        val targetServer = param(appId, "targetServer")
+        val clientVersion = param(appId, "clientVersion")
+        val roleRequest = JSONObject().put("middleLoginData", middle).put("channel", "other").put("gameId", uid)
+            .put("entranceTags", JSONObject()).put("reqIdx", 1)
+            .put("targetServer", targetServer).put("clientVersion", clientVersion)
+        val role = JSONObject(post(param(appId, "loginUrl"), roleRequest.toString(), jsonHeaders))
+        val data = role.optJSONObject("data") ?: return false
+        val token = data.optString("token")
+        if (role.optInt("code", -1) != 200 || token.isEmpty()) return false
+        val zone = data.optJSONObject("ZONE_SERVER")?.optString("url").orEmpty().trimEnd('/')
+        val submitUrl = if (zone.isEmpty()) param(appId, "submitUrl") else "$zone/api/api/redirectAlipay"
+        val report = JSONObject().put("actionCode", action).put("finishChannel", meta.channel).put("reqIdx", 2)
+            .put("gameId", data.optString("gameId", uid)).put("token", token)
+            .put("targetServer", targetServer).put("clientVersion", clientVersion)
+        REQUEST.get()!!.reporting = true
+        val response = JSONObject(post(submitUrl, report.toString(), jsonHeaders))
+        val submitted = response.optJSONObject("data")
+        return response.optInt("code", -1) == 200 && (submitted == null || submitted.optString("code") == "10000")
+    }
+
+    private fun reportSheep(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val build = URLEncoder.encode(param(appId, "build"), "UTF-8")
+        val login = JSONObject(postForm(param(appId, "loginUrl") + "?b=$build&query_scene=&t=",
+            linkedMapOf("auth_code" to authCode, "osType" to "1", "rwd_ver" to "1.0.0"), headers))
+        val token = login.optJSONObject("data")?.optString("token").orEmpty()
+        if (login.optInt("err_code", -1) != 0 || token.isEmpty()) return false
+        val count = action.substringAfterLast('_').toIntOrNull()?.takeIf { it > 0 }
+            ?: throw IOException("羊了个羊动作合同缺少有效次数：$action")
+        val channel = meta.channel.toByteArray(StandardCharsets.UTF_8)
+        val info = ByteArrayOutputStream()
+        for ((tag, size) in listOf(0x08 to count, 0x12 to channel.size)) {
+            info.write(tag)
+            var value = size
+            while (value > 0x7f) {
+                info.write((value and 0x7f) or 0x80)
+                value = value ushr 7
+            }
+            info.write(value)
+        }
+        info.write(channel)
+        REQUEST.get()!!.reporting = true
+        val response = JSONObject(postForm(param(appId, "submitUrl") + "?b=$build&t=" + URLEncoder.encode(token, "UTF-8"),
+            mapOf("info" to Base64.encodeToString(info.toByteArray(), Base64.NO_WRAP)), headers))
+        val submitted = response.optJSONObject("data")?.optJSONObject("alipay_user_gamecenter_incrementgameaction_submit_response")
+        return response.optInt("err_code", -1) == 0 && (submitted == null || submitted.optString("code") == "10000")
+    }
+
+    private fun reportVigame(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val gameId = param(appId, "gameId")
+        val gameVersion = param(appId, "gameVersion")
+        val appKey = param(appId, "appKey")
+        val key = param(appId, "aesKey").toByteArray(StandardCharsets.UTF_8)
+        if (gameId.isEmpty() || appKey.isEmpty() || key.size != 16) throw IOException("vigame 协议配置不完整")
+        val timestamp = System.currentTimeMillis()
+        val loginFields = sortedMapOf("js_code" to authCode, "appid" to gameId, "pid" to gameId,
+            "channel" to "zfb", "platform" to "Android", "timestamp" to timestamp.toString())
+        val sign = md5(loginFields.entries.joinToString("&") { "${it.key}=${it.value}" } + "&key=$appKey").uppercase(Locale.ROOT)
+        val payload = JSONObject(loginFields).put("timestamp", timestamp).put("sign", sign)
+        val login = postForm(param(appId, "loginUrl"), mapOf("value" to
+            Base64.encodeToString(payload.toString().toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)), headers)
+        val openId = findString(login, "openid", "openId")
+        if (openId.isEmpty()) return false
+        val event = JSONObject().put("type", "zfb").put("eventid", action).put("openid", openId)
+            .put("appid", gameId).put("pid", gameId).put("channel", meta.channel)
+            .put("data", JSONObject().put("action_code", action).put("extraData", JSONObject())
+                .put("source_type", "yinli"))
+            .put("unionid", "").put("version", gameVersion).put("platform", "Android").put("provider", "zfb")
+            .put("usercode", "0").put("loginid", "").put("ts_ms", System.currentTimeMillis())
+            .put("dnsdkVersion", "v6.0.5").put("ip", "").put("source_type", "yinli")
+            .put("query", JSONObject().put("channel", meta.channel).put("oriChInfo", "ch_appcenter__chsub_9patch").toString())
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(key))
+        val encoded = Base64.encodeToString(cipher.doFinal(event.toString().toByteArray(StandardCharsets.UTF_8)), Base64.NO_WRAP)
+        val compressed = ByteArrayOutputStream()
+        GZIPOutputStream(compressed).use { it.write(JSONObject.quote(encoded).toByteArray(StandardCharsets.UTF_8)) }
+        val streamHeaders = LinkedHashMap(headers).apply {
+            put("content-type", "application/octet-stream")
+            put("appid", gameId)
+            put("channel", "zfb")
+            put("openid", openId)
+            put("game_version", gameVersion)
+        }
+        REQUEST.get()!!.reporting = true
+        val response = request("POST", param(appId, "submitUrl"), event.toString(), streamHeaders,
+            binaryBody = compressed.toByteArray(), decodeResponse = { bytes ->
+                val decoded = if (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+                    GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
+                } else bytes
+                val text = String(decoded, StandardCharsets.UTF_8).trim()
+                if (text.startsWith("{")) text else {
+                    val base64 = if (text.startsWith('"') && text.endsWith('"')) {
+                        JSONArray("[$text]").getString(0)
+                    } else text
+                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(key))
+                    String(cipher.doFinal(Base64.decode(base64, Base64.DEFAULT)), StandardCharsets.UTF_8)
+                }
+            })
+        val result = JSONObject(response)
+        return when {
+            result.has("res") -> result.optInt("res", -1) == 1
+            result.has("errCode") -> result.optInt("errCode", -1) == 200
+            else -> result.optString("code") in setOf("0", "200")
+        }
     }
 
     /** soulgame（超元火柴人）：ThreeLogin 取 data.mid，沿现有 userId 参数上报动作。 */
@@ -1591,7 +1726,10 @@ object MiniGameVendorReporter {
 
     private fun post(url: String, body: String, headers: Map<String, String>): String = request("POST", url, body, headers)
 
-    private fun request(method: String, url: String, body: String, headers: Map<String, String>): String {
+    private fun request(
+        method: String, url: String, body: String, headers: Map<String, String>,
+        binaryBody: ByteArray? = null, decodeResponse: ((ByteArray) -> String)? = null,
+    ): String {
         val state = REQUEST.get()!!
         state.requireCurrent()
         state.httpStatus = 0
@@ -1615,22 +1753,30 @@ object MiniGameVendorReporter {
             captureId = RpcTrafficCapture.recordModuleHttpRequest(connection, body)
             state.requireCurrent()
             if (state.reporting) state.writeStarted = true
-            if (body.isNotEmpty()) {
+            if (binaryBody != null) {
+                connection.outputStream.use { it.write(binaryBody) }
+            } else if (body.isNotEmpty()) {
                 OutputStreamWriter(connection.outputStream, StandardCharsets.UTF_8).use { it.write(body) }
             }
             state.httpStatus = connection.responseCode
             if (state.sdk == "mmhygame") state.cookies.put(URL(url).toURI(), connection.headerFields)
             val stream = if (state.httpStatus in 200 until 300) connection.inputStream else connection.errorStream
-            val response = StringBuilder()
-            if (stream != null) {
-                stream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        response.append(line)
+            if (decodeResponse != null) {
+                val bytes = stream?.use { it.readBytes() } ?: byteArrayOf()
+                state.response = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                state.response = decodeResponse(bytes)
+            } else {
+                val response = StringBuilder()
+                if (stream != null) {
+                    stream.bufferedReader(StandardCharsets.UTF_8).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            response.append(line)
+                        }
                     }
                 }
+                state.response = response.toString()
             }
-            state.response = response.toString()
             RpcTrafficCapture.recordModuleHttpResponse(captureId, connection, state.httpStatus, state.response)
             captureId = null
             state.requireCurrent()

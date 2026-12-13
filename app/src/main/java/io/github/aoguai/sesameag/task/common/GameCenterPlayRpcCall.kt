@@ -41,6 +41,7 @@ object GameCenterPlayRpcCall {
     private const val METHOD_GAME_EVENT = "com.alipay.gameevent.biz.rpc.submitEvent"
     private const val GAME_CENTER_GIT = "9e159d58cce04c13a"
 
+    /** 任务下发的协议参数，不能用 playTime 或请求受理推断实际游玩进度。 */
     data class Contract(
         val gameAppId: String,
         val playTime: Int,
@@ -80,6 +81,7 @@ object GameCenterPlayRpcCall {
         CLICK_THEN_DURATION,
         DURATION_ONLY,
         LEGACY_EXTERNAL_REPORT,
+        EXTERNAL_BROWSE,
         OWNER_BUSINESS,
         DEFERRED,
     }
@@ -103,6 +105,13 @@ object GameCenterPlayRpcCall {
         val mappedTask: GameTask?,
         val isGameTask: Boolean,
     ) {
+        val externalGameCenterUrl: String?
+            get() = (objects.flatMap { value ->
+                listOf("url", "targetUrl", "actionUrl", "jumpUrl", "gameUrl").map(value::optString)
+            } + urlParameters["url"].orEmpty()).firstOrNull { value ->
+                value.isNotBlank() && runCatching { Uri.parse(value).lastPathSegment == "externalGameCenter.html" }.getOrDefault(false)
+            }
+
         /** 组件场景只来自游戏合同，所属业务的 sceneCode 不参与推导。 */
         val componentScene: String
             get() = urlParameters["originalMap"]?.let {
@@ -152,6 +161,7 @@ object GameCenterPlayRpcCall {
             objects.any { objectValue ->
                 objectValue.optString("gameAppId").isNotBlank() ||
                     objectValue.optString("game_id").isNotBlank() ||
+                    (objectValue.optString("appId").isNotBlank() && objectValue.optJSONArray("deliveryBenefitList") != null) ||
                     objectValue.optString("type") in setOf("GAME_ZH", "GAME_MULTI_STAGE", "nongchangleyuan") ||
                     objectValue.optString("categorizationSecondLevel")
                     .equals("Game", ignoreCase = true) ||
@@ -181,6 +191,9 @@ object GameCenterPlayRpcCall {
         directFinishSupported: Boolean = false,
     ): TaskActionDecision {
         val descriptor = describeTask(*roots)
+        if (descriptor.externalGameCenterUrl != null || descriptor.urlParameters["themeId"] == "sceneGame") {
+            return TaskActionDecision(TaskAction.EXTERNAL_BROWSE, reason = "game center browse contract")
+        }
         if (!descriptor.isGameTask) {
             return TaskActionDecision(
                 action = TaskAction.DIRECT_FINISH.takeIf { directFinishSupported } ?: TaskAction.DEFERRED,
@@ -245,6 +258,34 @@ object GameCenterPlayRpcCall {
         )
     }
 
+    /** 游戏动作共用分派；完成和领奖仍由所属任务流处理。 */
+    suspend fun advanceTask(
+        stateKey: String,
+        decision: TaskActionDecision,
+        vararg roots: JSONObject?,
+        channel: String,
+        detail: String = "",
+        logger: (String) -> Unit,
+        confirmProgress: (suspend () -> Boolean?)? = null,
+    ): TaskFlowActionResult = when (decision.action) {
+        TaskAction.LEGACY_EXTERNAL_REPORT -> NonDurationGameTask.advance(
+            requireNotNull(decision.mappedTask), *roots, channel = channel,
+            detail = detail, logger = logger, confirmProgress = confirmProgress,
+        )
+        TaskAction.EXTERNAL_BROWSE -> advanceExternalBrowseTask(stateKey, *roots)
+        TaskAction.DURATION_ONLY, TaskAction.CLICK_THEN_DURATION -> {
+            val contract = requireNotNull(decision.contract)
+            val entered = if (decision.action == TaskAction.CLICK_THEN_DURATION) enterGame(contract.gameAppId) else null
+            if (entered != null && !entered.accepted) TaskFlowActionResult.failure(
+                entered.failureType, message = "进入游戏失败", raw = entered.raw, detail = detail,
+            ) else advanceDuration(stateKey, contract)
+        }
+        TaskAction.DIRECT_FINISH -> TaskFlowActionResult.success(progressChanged = false).copy(submissionStarted = false)
+        TaskAction.OWNER_BUSINESS, TaskAction.DEFERRED -> TaskFlowActionResult.defer(
+            DeferredReason.PREREQUISITE_PENDING, decision.reason,
+        ).copy(submissionStarted = false)
+    }
+
     /** 次数为当前动作的剩余进度，-1 表示合同未给出次数，不代表只需一次上报。 */
     fun nonDurationAction(task: JSONObject, appId: String): Pair<String, Int>? {
         if (task.optString("appId").let { it.isNotBlank() && it != appId } ||
@@ -254,7 +295,7 @@ object GameCenterPlayRpcCall {
                 .contains("AI_KITCHEN_GAME_MSQYJ")) {
             // 厨房合成30次对应三次每10次合成事件；所属任务回查可提前结束。
             return "iapmsqyj_game_hecheng_every_10" to
-                if (task.optString("taskStatus") in setOf("FINISHED", "RECEIVED")) 0 else 3
+                if (task.optString("taskStatus") in setOf("FINISHED", "RECEIVED", "COMPLETED", "DONE")) 0 else 3
         }
         val taskId = task.optString("taskId")
         val countedId = taskId.contains("__")
@@ -270,10 +311,12 @@ object GameCenterPlayRpcCall {
         }
         if (action.isBlank()) return null
         val progress = task.optJSONObject("taskProgressVO")
-        val total = progress?.optInt("totalProgress", -1) ?: task.optInt("targetProgress", -1)
-        val current = progress?.optInt("currentProgress", -1) ?: task.optInt("currentProgress", -1)
+        val total = progress?.optInt("totalProgress", -1)?.takeIf { it >= 0 }
+            ?: task.optInt("targetProgress", task.optInt("completeTaskActionCnt", -1))
+        val current = progress?.optInt("currentProgress", -1)?.takeIf { it >= 0 }
+            ?: task.optInt("currentProgress", task.optInt("currTaskActionCnt", -1))
         val remaining = when {
-            task.optString("taskStatus") in setOf("FINISHED", "RECEIVED", "COMPLETED") -> 0
+            task.optString("taskStatus") in setOf("FINISHED", "RECEIVED", "COMPLETED", "DONE") -> 0
             total >= 0 && current >= 0 -> (total - current).coerceAtLeast(0)
             countedId && parts.size == 3 && parts[0] == appId -> parts[2].toIntOrNull()?.takeIf { it >= 0 } ?: -1
             else -> -1
@@ -634,7 +677,7 @@ object GameCenterPlayRpcCall {
             .map { it.optLong("vstTime", 0L) }
             .firstOrNull { it > 0L }
             ?.let { durationMillis ->
-                ((durationMillis + 999L) / 1000L + 1L)
+                ((durationMillis - 1L) / 1000L + 1L)
                     .takeIf { it <= Int.MAX_VALUE.toLong() }
                     ?.toInt()
             }
@@ -683,7 +726,7 @@ object GameCenterPlayRpcCall {
         )
     }
 
-    /** 按原分段连续上报，仅在服务端确认后持久化完成进度。 */
+    /** 只记录已受理的分段，实际进度由所属任务确认。 */
     fun advanceDuration(
         stateKey: String,
         contract: Contract,
@@ -696,11 +739,10 @@ object GameCenterPlayRpcCall {
         )
         return durationQueues.computeIfAbsent(store.uid to stateKey) { io.github.aoguai.sesameag.util.SerialTaskQueue() }.execute {
             check(store.uid == identity.userId && RpcDailyCircuit.isCurrent(identity)) { "游戏时长账号会话已变化" }
-            if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) {
-                return@execute TaskFlowActionResult.defer(
-                    DeferredReason.STATE_CONFIRMATION, "游戏时长执行已中断", stopCurrentRound = true,
-                )
-            }
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("游戏时长执行已中断")
+            if (ApplicationHookConstants.isOffline()) return@execute TaskFlowActionResult.failure(
+                TaskRpcFailureType.RETRYABLE_RPC, message = "游戏时长执行已离线", stopCurrentRound = true,
+            ).copy(submissionStarted = false)
             val now = System.currentTimeMillis()
             val saved = store.get(stateKey, String::class.java)?.let(::JSONObject)
             val state = saved?.takeIf {
@@ -710,25 +752,26 @@ object GameCenterPlayRpcCall {
             } ?: JSONObject().put("startedAt", now).put("gameAppId", contract.gameAppId)
                 .put("source", contract.source).put("total", contract.playTime)
             var reported = state.optInt("reported")
-            if (reported >= contract.playTime) return@execute TaskFlowActionResult.success(progressChanged = false)
+            if (reported >= contract.playTime) {
+                return@execute TaskFlowActionResult.success(progressChanged = false).copy(submissionStarted = false)
+            }
             if (!state.has("chunk")) {
                 state.put("chunk", minOf(firstChunkSeconds, contract.playTime))
                 store.put(stateKey, state.toString(), requirePersistence = true)
             }
             while (reported < contract.playTime) {
                 check(store.uid == identity.userId && RpcDailyCircuit.isCurrent(identity)) { "游戏时长账号会话已变化" }
-                if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) {
-                    return@execute TaskFlowActionResult.defer(
-                        DeferredReason.STATE_CONFIRMATION, "游戏时长执行已中断", stopCurrentRound = true,
-                    )
-                }
+                if (Thread.currentThread().isInterrupted) throw InterruptedException("游戏时长执行已中断")
+                if (ApplicationHookConstants.isOffline()) return@execute TaskFlowActionResult.failure(
+                    TaskRpcFailureType.RETRYABLE_RPC, message = "游戏时长执行已离线", stopCurrentRound = true,
+                )
                 val chunk = state.getInt("chunk")
                 val ack = submitForAck(contract.copy(playTime = chunk))
                 check(RpcDailyCircuit.isCurrent(identity)) { "游戏时长上报期间账号会话已变化" }
                 if (!ack.accepted) return@execute TaskFlowActionResult.failure(
                     ack.failureType, message = "游戏时长上报失败", rpc = "GameCenterPlayRpcCall.submit",
                     raw = ack.raw, continueCurrentRoundOnFailure = true,
-                ).copy(refreshAfterAction = true)
+                )
                 reported += chunk
                 state.put("reported", reported)
                 if (reported < contract.playTime) {
@@ -736,7 +779,7 @@ object GameCenterPlayRpcCall {
                 }
                 store.put(stateKey, state.toString(), requirePersistence = true)
             }
-            TaskFlowActionResult.success(progressChanged = false)
+            TaskFlowActionResult.success(progressChanged = false).copy(submissionStarted = true)
         }
     }
 
@@ -744,17 +787,13 @@ object GameCenterPlayRpcCall {
         contract: P2eFloatingBallContract,
         playSource: String = contract.source,
     ): DurationBatchAck {
-        val totalSeconds = (contract.durationSeconds.toLong() + 1L)
-            .coerceIn(1L, Int.MAX_VALUE.toLong())
-            .toInt()
+        require(contract.durationSeconds > 0)
         val chunks = mutableListOf<Int>()
-        var remaining = totalSeconds
-        var firstChunk = true
+        var remaining = contract.durationSeconds
         while (remaining > 0) {
-            val chunk = minOf(if (firstChunk) 31 else 30, remaining)
+            val chunk = minOf(30, remaining)
             chunks += chunk
             remaining -= chunk
-            firstChunk = false
         }
 
         val acknowledgements = mutableListOf<DurationAck>()
@@ -1135,6 +1174,116 @@ object GameCenterPlayRpcCall {
             .put("unityDeviceLevel", "high"),
     )
 
+    /** 入口只提供页面场景，实际游戏与完成签名取自该页面的浏览任务。 */
+    fun advanceExternalBrowseTask(
+        stateKey: String,
+        vararg roots: JSONObject?,
+        browseTask: JSONObject? = null,
+    ): TaskFlowActionResult {
+        val descriptor = describeTask(*roots)
+        if (descriptor.urlParameters["themeId"] == "sceneGame") {
+            val source = descriptor.source
+            val trafficDriverId = descriptor.urlParameters["trafficDriverId"].orEmpty().ifBlank { source }
+            if (source.isBlank()) return TaskFlowActionResult.failure(
+                TaskRpcFailureType.NON_RETRYABLE_INVALID, message = "频道游戏入口缺少来源",
+            )
+            val home = queryGameCenterHome(source, trafficDriverId)
+            if (!home.accepted) return TaskFlowActionResult.failure(
+                home.failureType, message = "频道游戏列表查询失败", raw = home.raw,
+                rpc = "GameCenterPlayRpcCall.queryGameCenterHome",
+            )
+            val games = home.response?.optJSONObject("data")?.optJSONObject("usedGameModule")?.optJSONArray("gameList")
+                ?: return TaskFlowActionResult.failure(
+                    TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = "频道游戏首页缺少游戏列表", raw = home.raw,
+                    rpc = "GameCenterPlayRpcCall.queryGameCenterHome",
+                )
+            val identity = RpcDailyCircuit.captureIdentity()
+            for (index in 0 until games.length()) {
+                val game = games.optJSONObject(index) ?: continue
+                val gameId = game.optString("gameId")
+                val appId = game.optString("appId")
+                if (gameId.isBlank() || appId.isBlank()) continue
+                val gameModuleId = game.optString("gameModuleId").ifBlank { source }
+                val consult = consultGameFloatingBall(gameId, gameModuleId, source, trafficDriverId)
+                if (!consult.accepted) return TaskFlowActionResult.failure(
+                    consult.failureType, message = "频道游戏浮球查询失败", raw = consult.raw,
+                    rpc = "GameCenterPlayRpcCall.consultGameFloatingBall",
+                )
+                val types = consult.response?.optJSONObject("data")?.optJSONArray("floatingBallTypeList") ?: continue
+                if ((0 until types.length()).none { types.optString(it) == "CHANNEL_FLOATING_BALL" }) continue
+                val playTime = consult.timeSeconds ?: continue
+                check(RpcDailyCircuit.isCurrent(identity)) { "频道游戏账号会话已变化" }
+                val duration = advanceDuration(
+                    "$stateKey:channel:$source:$gameId:$playTime:duration",
+                    Contract(appId, playTime, source), firstChunkSeconds = playTime,
+                )
+                if (!duration.success) return duration
+                val completed = completeGameFloatingBall(
+                    gameId, gameModuleId, source, trafficDriverId, JSONArray().put("CHANNEL_FLOATING_BALL"),
+                    descriptor.urlParameters["oriChInfo"].orEmpty().ifBlank { source },
+                )
+                if (!completed.accepted) return TaskFlowActionResult.failure(
+                    completed.failureType, message = "频道游戏浮球完成失败", raw = completed.raw,
+                    rpc = "GameCenterPlayRpcCall.completeGameFloatingBall",
+                )
+                return TaskFlowActionResult.success(progressChanged = false).copy(
+                    rpc = "GameCenterPlayRpcCall.completeGameFloatingBall", raw = completed.raw,
+                    detail = "gameId=$gameId source=$source", submissionStarted = true,
+                )
+            }
+            return TaskFlowActionResult.defer(
+                DeferredReason.NO_PROGRESS_COOLDOWN, "当前游戏列表没有可执行频道浮球",
+                rpc = "GameCenterPlayRpcCall.consultGameFloatingBall",
+            ).copy(submissionStarted = false)
+        }
+        val page = descriptor.externalGameCenterUrl?.let(Uri::parse)
+            ?: return TaskFlowActionResult.failure(
+                TaskRpcFailureType.NON_RETRYABLE_INVALID, message = "缺少外部游戏乐园入口",
+            )
+        val scene = page.getQueryParameter("sceneId").orEmpty()
+        val source = page.getQueryParameter("chInfo").orEmpty()
+        if (scene.isBlank() || source.isBlank()) return TaskFlowActionResult.defer(
+            DeferredReason.PREREQUISITE_PENDING, "游戏乐园入口缺少页面场景或来源",
+        ).copy(submissionStarted = false)
+        val browse = browseTask ?: run {
+            val home = queryExternalGameCenter(
+                scene, page.getQueryParameter("moduleId").orEmpty(), page.getQueryParameter("guideType").orEmpty(),
+                source, descriptor.urlParameters["channelTaskPassThrough"].orEmpty(),
+            )
+            if (!home.accepted) return TaskFlowActionResult.failure(
+                home.failureType, message = "游戏乐园入口查询失败", raw = home.raw,
+                rpc = "external.gamecenter.queryHomePage",
+            )
+            val data = home.response?.optJSONObject("data") ?: return TaskFlowActionResult.failure(
+                TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = "游戏乐园入口缺少任务数据", raw = home.raw,
+            )
+            data.optJSONObject("browseTaskVO") ?: return TaskFlowActionResult.defer(
+                DeferredReason.PREREQUISITE_PENDING, "游戏乐园当前没有浏览任务",
+            ).copy(submissionStarted = false)
+        }
+        val taskId = browse.optString("taskId")
+        val signature = browse.optString("sceneExtInfo")
+        val appId = browse.optString("appId")
+        val gameSource = Uri.parse(browse.optString("gameJumpUrl")).getQueryParameter("chInfo").orEmpty()
+        val seconds = browse.optJSONObject("floatingBallVO")?.optInt("timeSeconds", 0) ?: 0
+        if (taskId.isBlank() || signature.isBlank() || appId.isBlank() || gameSource.isBlank() ||
+            seconds <= 0) return TaskFlowActionResult.failure(
+            TaskRpcFailureType.NON_RETRYABLE_INVALID, message = "浏览任务缺少任务标识、场景签名或游戏时长参数",
+            raw = browse.toString(),
+        )
+        val duration = advanceDuration(
+            "$stateKey:$scene:$taskId:$signature", Contract(appId, seconds, gameSource),
+        )
+        if (!duration.success) return duration
+        val completed = completeExternalBrowseTask(scene, signature)
+        return if (completed.accepted) TaskFlowActionResult.success(progressChanged = false).copy(
+            rpc = "external.gamecenter.completeBrowseTask", raw = completed.raw, submissionStarted = true,
+        ) else TaskFlowActionResult.failure(
+            completed.failureType, message = "游戏乐园浏览完成失败", raw = completed.raw,
+            rpc = "external.gamecenter.completeBrowseTask",
+        )
+    }
+
     fun queryExternalGameFeeds(sceneId: String, source: String, pageNum: Int, pageSize: Int = 10): FloatingBallAck = requestAck(
         "com.alipay.gamecenteruprod.biz.rpc.external.gamecenter.queryGameFeeds",
         JSONObject().put("__git", GAME_CENTER_GIT).put("sceneId", sceneId).put("source", source)
@@ -1214,13 +1363,14 @@ object GameCenterPlayRpcCall {
         source: String,
         trafficDriverId: String,
         floatingBallTypeList: JSONArray,
+        oriChInfo: String = source,
     ): FloatingBallAck = requestAck(
         "com.alipay.gamecenteruprod.biz.rpc.floatingball.complete",
         JSONObject()
             .put("gameId", gameId)
             .put("gameModuleId", gameModuleId)
             .put("source", source)
-            .put("oriChInfo", source)
+            .put("oriChInfo", oriChInfo)
             .put("trafficDriverId", trafficDriverId)
             .put("floatingBallTypeList", floatingBallTypeList),
     )
@@ -1320,20 +1470,25 @@ object GameCenterPlayRpcCall {
     fun classify(raw: String): TaskRpcFailureType =
         runCatching {
             val response = JSONObject(raw)
+            val code = response.optString("resultCode").ifBlank { response.optString("code") }
+                .ifBlank { response.optString("errCode") }
             when {
                 response.optBoolean("success") || response.optBoolean("isSuccess") -> TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
-                response.optString("resultCode") == "400000040" -> TaskRpcFailureType.NON_RETRYABLE_INVALID
-                response.optBoolean("retryable") || response.optBoolean("retriable") -> TaskRpcFailureType.RETRYABLE_RPC
+                !response.isNull("shouldRetry") && !response.optBoolean("shouldRetry") -> TaskRpcFailureType.NON_RETRYABLE_INVALID
+                response.optBoolean("retryable") || response.optBoolean("retriable") ||
+                    response.optBoolean("shouldRetry") -> TaskRpcFailureType.RETRYABLE_RPC
+                code in setOf("400000040", "1002", "1003", "1035", "10865") -> TaskRpcFailureType.NON_RETRYABLE_INVALID
                 response.optString("resultCode") == "OP_REPEAT_CHECK" -> TaskRpcFailureType.RETRYABLE_RPC
                 else -> TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW
             }
         }.getOrDefault(TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW)
 
-    fun isAccepted(response: JSONObject): Boolean =
-        response.optBoolean("success") ||
-            response.optBoolean("isSuccess") ||
-            response.optString("resultCode").equals("100", ignoreCase = true) ||
+    fun isAccepted(response: JSONObject): Boolean {
+        if (!response.isNull("success")) return response.optBoolean("success")
+        if (!response.isNull("isSuccess")) return response.optBoolean("isSuccess")
+        return response.optString("resultCode").equals("100", ignoreCase = true) ||
             response.optString("resultCode").equals("200", ignoreCase = true) ||
             response.optString("resultCode").equals("SUCCESS", ignoreCase = true) ||
             response.optString("code").equals("100000000", ignoreCase = true)
+    }
 }

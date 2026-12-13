@@ -8,6 +8,7 @@ import io.github.aoguai.sesameag.hook.internal.AlipayMiniMarkHelper
 import io.github.aoguai.sesameag.hook.internal.AuthCodeHelper
 import io.github.aoguai.sesameag.hook.rpc.capture.RpcTrafficCapture
 import io.github.aoguai.sesameag.task.TaskExecutionReport
+import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -286,7 +287,7 @@ class GameTask private constructor(
             GameTask("我的花园世界", "2021004163668677", "", "",
                 "lianyun_senlin_leyuan", "0.2.2607091304.58", "hnycgames",
                 mapOf("loginUrl" to "https://h5sdk.hnycgames.cn/Channel/login/yxtGame/wdhysj/yxtChannel/myxyx/yxtSubChannel/myxyx", "submitUrl" to "https://h5sdk.hnycgames.cn/channel/index/yxtMethod/reportaction/yxtGame/wdhysj/yxtChannel/myxyx/yxtSubChannel/myxyx", "loginMethod" to "POST_FORM", "submitMethod" to "POST_FORM"),
-                listOf("wdhysj_game_richang_every_1", "wdhysj_game_gukedan_every_5", "wdhysj_game_zhuxian_every_1", "wdhysj_game_dingdan_every_2")),
+                listOf("wdhysj_game_richang_every_1", "wdhysj_game_gukedan_every_5", "wdhysj_game_zhuxian_every_1", "wdhysj_game_dingdan_every_2", "wdhysj_game_dingdan_every_10", "wdhysj_game_zhuxian_every_3")),
             GameTask("弓箭手对决", "2060170000373301", "", "gjsdj_game_win_every_1",
                 "lianyun_senlin_leyuan", "0.2.2509301438.22", "lumosfun",
                 mapOf("loginHost" to "azory.lumosfun.com:8525", "reportHost" to "gjdz-zfb-def.gusspro.com:15087", "loginUrl" to "https://azory.lumosfun.com:8525/MiniGameServer/minigame/login.do", "submitUrl" to "https://gjdz-zfb-def.gusspro.com:15087/mini-alipay/event/submit", "loginMethod" to "GET", "submitMethod" to "POST"),
@@ -449,8 +450,12 @@ class GameTask private constructor(
                 listOf("hyajy_game_pass_every_1")),
             GameTask("农场萌小院", "2021004115691527", "", "",
                 "", "0.2.2607301618.6", "beautifulgarden",
-                mapOf("loginUrl" to "https://partition-zfb.moxigame.cn/api/role/login", "submitUrl" to "https://two-zfb.moxigame.cn/beautifulgarden-zfb-ncxy/api/api/redirectAlipay", "loginMethod" to "POST", "submitMethod" to "POST"),
+                mapOf("authUrl" to "https://pay.moxigame.cn/auth/login", "loginUrl" to "https://partition-zfb.moxigame.cn/api/role/login", "submitUrl" to "https://two-zfb.moxigame.cn/beautifulgarden-zfb-ncxy/api/api/redirectAlipay", "clientVersion" to "v2.1.0", "targetServer" to "onlineA", "loginMethod" to "POST", "submitMethod" to "POST"),
                 listOf("ncmxy_game_dingdan_every_1", "ncmxy_game_synthetise_num_10")),
+            GameTask("农场萌小院", "2021004142640542", "", "",
+                "", "0.0.10", "beautifulgarden",
+                mapOf("authUrl" to "https://pay.moxigame.cn/auth/login", "loginUrl" to "https://partition-ncxy.moxigame.cn/api/role/login", "submitUrl" to "https://two-zfb.moxigame.cn/beautifulgarden-zfb-ncxy-ng-a/api/api/redirectAlipay", "clientVersion" to "v2.1.0", "targetServer" to "onlineA", "loginMethod" to "POST", "submitMethod" to "POST"),
+                listOf("ncmxy_game_hecheng_every_10", "ncmxy_game_dingdan_every_1")),
             GameTask("会员小庭院", "2021004143669557", "", "",
                 "", "0.2.2607301647.41", "oneMoxigame",
                 mapOf("loginUrl" to "https://pay.moxigame.cn/auth/login", "submitUrl" to "https://one-zfb-hy.moxigame.cn/xmty-hy-banhao-a/api/api/redirectAlipay", "loginMethod" to "POST", "submitMethod" to "POST"),
@@ -551,10 +556,10 @@ class GameTask private constructor(
                 "", "0.2.2504071609.32", "vip888888",
                 mapOf("sdkVersion" to "v1.0.1", "gameVersion" to "20250331V1.0.0", "loginUrl" to "https://api.vip888888.top/v1/login", "submitUrl" to "https://api.vip888888.top/v1/alipayIncReport", "loginMethod" to "POST", "submitMethod" to "POST"),
                 listOf("ncddd_game_pipei_every_5")),
-            GameTask("羊了个羊农场版", "2021004138691383", "", "",
-                "", "0.2.2607162135.58", "",
-                mapOf("loginUrl" to "https://cat-match.easygame2021.com/sheep/v1/user/login_ali_farm?query_scene=", "loginMethod" to "POST", "submitUrl" to "https://cat-match.easygame2021.com/sheep/v1/game/ali_farm/upload_count", "submitMethod" to "POST"),
-                listOf()),
+            GameTask("羊了个羊农场版", "2021004138691383", "", "ylgyncb_match_every_10",
+                "", "1.6.1215", "sheep",
+                mapOf("build" to "1215", "loginUrl" to "https://cat-match.easygame2021.com/sheep/v1/user/login_ali_farm", "loginMethod" to "POST", "submitUrl" to "https://cat-match.easygame2021.com/sheep/v1/game/ali_farm/upload_count", "submitMethod" to "POST"),
+                listOf("ylgyncb_match_every_10")),
             GameTask("密室出逃", "2021005190608132", "", "msct_game_pass_every_1",
                 "", "0.2.2511141651.44", "maoyumeng",
                 mapOf("loginUrl" to "https://www.maoyumeng.club/api/interface/open/getIdKey", "submitUrl" to "https://www.maoyumeng.club/api/interface/alipay/incrementGameAction", "loginMethod" to "GET", "submitMethod" to "POST"),
@@ -603,6 +608,10 @@ class GameTask private constructor(
                 "", "", "mihuangame",
                 mapOf("channelAppId" to "1229", "loginUrl" to "https://api01.mihuangame.com/api/v2/sys/user/login", "submitUrl" to "https://api01.mihuangame.com/api/v2/sys/alipay/submit", "loginMethod" to "POST", "submitMethod" to "POST"),
                 listOf("zyyad_game_duiju_every_1")),
+            GameTask("工匠小能手", "2060170000410174", "", "",
+                "", "0.1.0", "vigame",
+                mapOf("gameId" to "44693", "gameVersion" to "0.1.0", "appKey" to "xgh1nwmfq8mu8yglcb4bgj58x56ouzgu60pr7gedc90m7ci220", "aesKey" to "guessthekey66666", "loginUrl" to "https://p.vigame.cn/ali/code/v1/one", "submitUrl" to "https://x.vigame.cn/v2/postLittleGameData", "loginMethod" to "POST_FORM", "submitMethod" to "POST"),
+                listOf("gjxns_game_dingdan_every_1", "gjxns_game_hecheng_every_10")),
             GameTask("遮天：帝路争锋", "2021006163641057", "", "ztdlzf_game_zhaohuan_every_10",
                 "", "0.2.2507101829.6", "askb48",
                 mapOf("gameId" to "0G18JEWF0X5V3D3FE6"),
@@ -684,7 +693,10 @@ class GameTask private constructor(
         } catch (error: Exception) {
             RpcTrafficCapture.recordModuleHttpError(captureRequestId, error)
             if (error is CancellationException || error is InterruptedException) throw error
-            GameTaskSingleReportResult(false, "登录异常：${error.message.orEmpty()}")
+            GameTaskSingleReportResult(
+                false, "登录异常：${error.message.orEmpty()}",
+                code = if (error is java.io.IOException) TaskRpcFailureType.RETRYABLE_RPC.name else "",
+            )
         } finally {
             connection?.disconnect()
         }
@@ -773,31 +785,38 @@ class GameTask private constructor(
             currentCoroutineContext().ensureActive()
             executionReport?.ensureCurrent()
             executionReport?.recordActivity()
+            // 上报失败立即结束本批动作，禁止先回查再抹去失败，或把它留作下一轮继续上报。
             if (!result.success || !sessionCurrent()) {
                 failure = if (sessionCurrent()) result
                     else GameTaskSingleReportResult(false, "账号会话已变化或已离线", stopCurrentRound = true)
                 break
             }
             successfulReports++
-            emitLog(if (loginOnly) "厂商登录已接受，业务进度待回查"
-                else if (reportCount == null) "动作上报已接受，任务次数未知，回查业务进度"
-                else "动作上报已接受: $index/$reportLimit，业务进度待回查")
+            // 受理数量由本批结果汇总，仍按原业务进度决定何时停止。
             if (confirmProgress != null) {
                 val confirmed = try {
                     confirmProgress()
                 } catch (error: Exception) {
                     if (error is CancellationException || error is InterruptedException) throw error
-                    failure = GameTaskSingleReportResult(false, "上报后业务查询异常：${error.message.orEmpty()}")
+                    failure = GameTaskSingleReportResult(
+                        false, "上报后业务查询异常：${error.message.orEmpty()}",
+                        code = if (error is java.io.IOException) TaskRpcFailureType.RETRYABLE_RPC.name else "",
+                    )
                     null
                 }
                 currentCoroutineContext().ensureActive()
                 if (confirmed == null) {
-                    if (failure == null) failure = GameTaskSingleReportResult(false, "上报后业务状态未确认，停止本批上报")
+                    if (failure == null) {
+                        failure = GameTaskSingleReportResult(
+                            false, "上报后业务状态未确认，停止本批上报",
+                            code = TaskRpcFailureType.RETRYABLE_RPC.name,
+                        )
+                    }
                     break
                 }
                 if (confirmed) {
                     businessConfirmed = true
-                    emitLog("业务状态已确认达成，结束本批上报")
+                    emitLog("[$title]本批受理 $successfulReports/$reportLimit，回查已确认进展")
                     break
                 }
             }
@@ -889,6 +908,7 @@ class GameTask private constructor(
             GameTaskSingleReportResult(
                 success = false,
                 message = "上报异常：本批请求=$current/$total ${error.message.orEmpty()}",
+                code = if (error is java.io.IOException) TaskRpcFailureType.RETRYABLE_RPC.name else "",
                 writeStarted = writeStarted,
                 authenticationFailed = authenticationFailed,
             )
