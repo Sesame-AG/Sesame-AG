@@ -17,6 +17,7 @@ internal data class AntSesameCreditWorkflowPlan(
     val claimProgress: Boolean,
     val allowed: Boolean,
     val alchemyExecutionState: TaskFlowExecutionState = TaskFlowExecutionState(),
+    var alchemyTasksComplete: Boolean = false,
 )
 
 internal suspend fun AntSesameCredit.prepareSesameWorkflows(
@@ -48,6 +49,7 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
     var claimSesame = false
     var claimProgress = false
     var accountInterrupted = false
+    var splitBrowseRemaining: Int? = null
 
     if (sesameGrainExchange?.value == true) {
         deferredTasks.add(scope.async(Dispatchers.IO) { doSesameGrainExchange() })
@@ -65,7 +67,9 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
                 Log.sesame("⏭️ 今天已完成过芝麻信用任务，跳过执行")
             } else {
                 Log.sesame("🎮 开始执行芝麻信用任务")
-                accountInterrupted = doAllAvailableSesameTask().interrupted
+                val summary = doAllAvailableSesameTask()
+                accountInterrupted = summary.interrupted
+                splitBrowseRemaining = summary.splitBrowseRemaining
             }
             if (accountInterrupted || ApplicationHookConstants.isOffline()) {
                 Log.sesame("芝麻信用任务被离线或验证状态中断，保留后续重试机会")
@@ -90,13 +94,20 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
     }
 
     if (sesameSplitActivity?.value == true && !accountInterrupted) {
-        handleSplitActivity()
+        handleSplitActivity(splitBrowseRemaining)
     }
 
     if (sesameAchievements?.value == true && !accountInterrupted) {
         handleCreditAchievements()
     }
 
+    val plan = AntSesameCreditWorkflowPlan(
+        claimSesame = (claimSesame || sesameAlchemy?.value == true) &&
+            !hasFlagToday(StatusFlags.FLAG_SESAME_COLLECT_DONE),
+        claimProgress = claimProgress,
+        allowed = true,
+        alchemyExecutionState = alchemyExecutionState,
+    )
     if (sesameAlchemy?.value == true) {
         deferredTasks.add(scope.async(Dispatchers.IO) {
             if (!hasFlagToday(StatusFlags.FLAG_SESAME_ALCHEMY_NEXT_DAY_AWARD)) {
@@ -104,7 +115,7 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
             } else {
                 Log.sesame("芝麻粒次日奖励今日已检查，跳过重复执行")
             }
-            if (!ApplicationHookConstants.isOffline()) doSesameAlchemy(alchemyExecutionState)
+            if (!ApplicationHookConstants.isOffline()) doSesameAlchemy(plan)
         })
     }
 
@@ -112,13 +123,7 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
         deferredTasks.add(scope.async(Dispatchers.IO) { doZhimaTree() })
     }
 
-    return AntSesameCreditWorkflowPlan(
-        claimSesame = (claimSesame || sesameAlchemy?.value == true) &&
-            !hasFlagToday(StatusFlags.FLAG_SESAME_COLLECT_DONE),
-        claimProgress = claimProgress,
-        allowed = true,
-        alchemyExecutionState = alchemyExecutionState,
-    )
+    return plan
 }
 
 internal suspend fun AntSesameCredit.finishSesameWorkflows(plan: AntSesameCreditWorkflowPlan) {
@@ -131,14 +136,14 @@ internal suspend fun AntSesameCredit.finishSesameWorkflows(plan: AntSesameCredit
                 while (antFarm.hasPendingZhimaPigeonRewardReceipt() && !ApplicationHookConstants.isOffline()) {
                     if (!collectPendingZhimaPigeonReward(antFarm)) break
                     if (sesameAlchemy?.value != true) break
-                    processAlchemyTaskListsUntilStable(plan.alchemyExecutionState)
+                    plan.alchemyTasksComplete = processAlchemyTaskListsUntilStable(plan.alchemyExecutionState)
                 }
             }
         }
     }
 
     if (plan.allowed && sesameAlchemy?.value == true && !ApplicationHookConstants.isOffline()) {
-        finishSesameAlchemy(plan.alchemyExecutionState)
+        finishSesameAlchemy(plan)
     }
 
     // 消费、精力瓶任务及次日奖励均已处理后，再收取本轮新生成的反馈并判定领取完成。

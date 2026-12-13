@@ -174,6 +174,12 @@ object AntSesameCreditRpcCall {
         JSONArray().put(JSONObject().put("goalId", goalId)).toString(),
     )
 
+    fun restartSmallGoal(goalId: String, expectedGoalInstanceId: String): String = RequestManager.requestString(
+        "com.antgroup.zmxy.zmmemberop.biz.rpc.smallgoal.SmallGoalRpcManager.restartGoal",
+        JSONArray().put(JSONObject().put("goalId", goalId)
+            .put("expectedGoalInstanceId", expectedGoalInstanceId).put("reason", "NEXT_CYCLE")).toString(),
+    )
+
     fun querySmallGoal(goalId: String): String = RequestManager.requestString(
         "com.antgroup.zmxy.zmmemberop.biz.rpc.smallgoal.SmallGoalRpcManager.queryGoalDetail",
         JSONArray().put(JSONObject().put("goalId", goalId)).toString(),
@@ -182,6 +188,11 @@ object AntSesameCreditRpcCall {
     fun checkinSmallGoal(goalId: String, expectedGoalInstanceId: String): String = RequestManager.requestString(
         "com.antgroup.zmxy.zmmemberop.biz.rpc.smallgoal.SmallGoalRpcManager.checkinGoal",
         JSONArray().put(JSONObject().put("goalId", goalId).put("expectedGoalInstanceId", expectedGoalInstanceId)).toString(),
+    )
+
+    fun queryDailySesameTasks(): String = RequestManager.requestString(
+        "com.antgroup.zmxy.zmmemberop.biz.rpc.creditaccumulate.CreditAccumulateStrategyRpcManager.queryDailyTask",
+        """[{"chInfo":"ch_zmxy_zmlsy__chsub_shouye_zhimaliicon","deliverStatus":"","deliveryTemplateId":""}]""",
     )
 
     @JvmStatic

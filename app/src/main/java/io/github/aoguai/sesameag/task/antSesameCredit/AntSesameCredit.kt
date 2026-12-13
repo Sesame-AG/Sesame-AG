@@ -96,7 +96,6 @@ class AntSesameCredit : ModelTask() {
     internal var sesameAchievements: BooleanModelField? = null
     internal var sesameAlchemy: BooleanModelField? = null
     private var sesameAlchemyConsume: BooleanModelField? = null
-    private var sesameAlchemyIgnoreStamina: BooleanModelField? = null
     internal var enableZhimaTree: BooleanModelField? = null
     internal var sesameGrainExchange: BooleanModelField? = null
     private var sesameGrainExchangeList: SelectModelField? = null
@@ -127,6 +126,7 @@ class AntSesameCredit : ModelTask() {
         val completedCount: Int = 0,
         val skippedCount: Int = 0,
         val interrupted: Boolean = false,
+        val splitBrowseRemaining: Int? = null,
     )
 
     private data class SesameLifeRecordCompletionSpec(
@@ -371,12 +371,6 @@ class AntSesameCredit : ModelTask() {
                 .withDesc("允许按首页实时成本消耗芝麻粒炼金；关闭时仅使用免费次数。")
                 .also { sesameAlchemyConsume = it },
         )
-        modelFields.addField(
-            BooleanModelField("sesameAlchemyIgnoreStamina", "芝麻炼金 | 体力不足时继续", false)
-                .withPortScope(ConfigPortScope.GENERIC)
-                .withDesc("体力不足时继续使用可用炼金次数。")
-                .also { sesameAlchemyIgnoreStamina = it },
-        )
         // 芝麻树
         modelFields.addField(
             BooleanModelField("enableZhimaTree", "芝麻树 | 开启", false)
@@ -412,35 +406,62 @@ class AntSesameCredit : ModelTask() {
         }
     }
 
-    internal fun handleSplitActivity() {
+    internal fun handleSplitActivity(splitBrowseRemaining: Int?) {
         if (ApplicationHookConstants.isOffline()) return
         val session = AccountSessionCoordinator.currentSession() ?: return
         val identity = AccountSessionIdentity(session.userId, session.sessionEpoch)
-        var taskKey = "芝麻粒瓜分报名"
-        if (TaskBlacklist.isTaskInBlacklist(sesameCreditTaskBlacklistModule, taskKey)) return
-        var raw = ""
+        var taskKey = ""
         try {
-            raw = AntSesameCreditRpcCall.querySplitActivity()
-            val response = JSONObject(raw)
-            check(ResChecker.checkRes(TAG, response)) { "瓜分活动查询失败: $raw" }
+            val response = JSONObject(AntSesameCreditRpcCall.querySplitActivity())
+            check(ResChecker.checkRes(TAG, response)) { "瓜分活动查询失败: ${response.optString("resultCode")}" }
             val data = response.getJSONObject("data")
             if (data.optBoolean("degrade")) return
             val activity = data.getJSONObject("activityVO")
-            if (activity.getBoolean("end")) return
-            val round = data.getJSONObject("roundVO").getString("round")
+            val ended = activity.getBoolean("end")
+            if (ended && data.optJSONObject("playVO") == null) return
+            val roundInfo = data.getJSONObject("roundVO")
+            val round = roundInfo.getString("round")
             check(round.isNotBlank()) { "瓜分活动缺少轮次" }
-            taskKey = "芝麻粒瓜分报名:$round"
-            if (TaskBlacklist.isTaskInBlacklist(sesameCreditTaskBlacklistModule, taskKey)) return
-            data.optJSONObject("playVO")?.let { play ->
+            val previousPlay = data.optJSONObject("playVO")
+            val renewing = previousPlay?.optString("status") in setOf("SETTLED", "UNFINISHED")
+            previousPlay?.let { play ->
                 when (val status = play.optString("status")) {
-                    "SIGNED" -> Log.sesame("瓜分芝麻粒[已报名，尚未确认达标] round=$round")
+                    "SIGNED" -> {
+                        val progress = when {
+                            ended -> "活动已结束，未返回结算结果"
+                            roundInfo.optInt("dayNum") == 1 -> "已报名，等待次日任务"
+                            roundInfo.optInt("dayNum") != 2 -> "已报名，尚未达标"
+                            splitBrowseRemaining == null -> "请到瓜分活动查看浏览任务并摇一摇"
+                            splitBrowseRemaining > 0 -> "还有${splitBrowseRemaining}项浏览任务，请到活动页完成后摇一摇"
+                            else -> "浏览任务已完成，请到活动页摇一摇"
+                        }
+                        Log.sesame("瓜分芝麻粒[$progress] round=$round")
+                    }
+                    "FINISHED" -> {
+                        val count = play.optInt("assistNum", -1).takeIf { it >= 0 }
+                        Log.sesame("瓜分芝麻粒[已达标，等待结算] round=$round 摇奖次数=${count ?: "未知"}")
+                    }
                     "UNFINISHED" -> {
                         val recovery = data.optJSONObject("recoveryVO")
                         Log.sesame("瓜分芝麻粒[本轮未达标] round=$round 挽回进度=${recovery?.opt("recoveryCompletedCount") ?: "未知"}")
                     }
+                    "SETTLED" -> {
+                        val points = play.optLong("splitPoint", -1L)
+                        val amount = if (points >= 0) "瓜分${points}粒" else "未返回瓜分数量"
+                        Log.sesame("瓜分芝麻粒[本轮已结算，$amount] round=$round")
+                    }
                     else -> Log.sesame("瓜分芝麻粒[本轮已有参与记录] round=$round status=$status")
                 }
-                return
+                if (!renewing) return
+            }
+            if (ended) return
+            val signKey = "芝麻粒瓜分报名:$round"
+            if (TaskBlacklist.isTaskInBlacklist(sesameCreditTaskBlacklistModule, signKey)) return
+            val signEndTime = activity.optString("signEndTime")
+            if (signEndTime.isNotBlank()) {
+                val signDeadline = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).parse(signEndTime)
+                check(signDeadline != null) { "瓜分活动报名截止时间无效: $signEndTime" }
+                if (System.currentTimeMillis() > signDeadline.time) return
             }
             val cost = activity.getLong("signCostPoint")
             val balance = data.getLong("zmlBalance")
@@ -449,30 +470,33 @@ class AntSesameCredit : ModelTask() {
                 Log.sesame("瓜分芝麻粒[余额不足] 需要${cost}粒，当前${balance}粒")
                 return
             }
-            raw = AntSesameCreditRpcCall.signSplitActivity()
-            val signed = JSONObject(raw)
+            if (AccountSessionCoordinator.checkCurrentSession(session.userId, session.sessionEpoch) !is AccountSessionCheck.Current) return
+            taskKey = signKey
+            val signed = JSONObject(AntSesameCreditRpcCall.signSplitActivity())
             check(ResChecker.checkRes(TAG, signed) && signed.optJSONObject("data")?.optBoolean("success") == true) {
-                "瓜分活动报名失败: $raw"
+                "瓜分活动报名失败: ${signed.optString("resultCode")}"
             }
-            raw = AntSesameCreditRpcCall.querySplitActivity()
-            val refreshed = JSONObject(raw)
+            val refreshed = JSONObject(AntSesameCreditRpcCall.querySplitActivity())
             val after = refreshed.optJSONObject("data")
-            check(ResChecker.checkRes(TAG, refreshed) && after != null &&
-                after.optJSONObject("roundVO")?.optString("round") == round &&
-                after.optJSONObject("playVO")?.optString("status") == "SIGNED") {
-                "瓜分活动报名后未确认SIGNED: $raw"
+            val signedRound = after?.optJSONObject("roundVO")?.optString("round").orEmpty()
+            check(ResChecker.checkRes(TAG, refreshed) && signedRound.isNotBlank() &&
+                (if (renewing) signedRound != round else signedRound == round) &&
+                after?.optJSONObject("playVO")?.optString("status") == "SIGNED") {
+                "瓜分活动报名后未确认新轮SIGNED: round=$signedRound code=${refreshed.optString("resultCode")}"
             }
-            Log.sesame("瓜分芝麻粒[报名已确认] round=$round 成本${cost}粒，尚未确认达标")
+            Log.sesame("瓜分芝麻粒[报名已确认] round=$signedRound 成本${cost}粒，尚未确认达标")
         } catch (t: Exception) {
             if (t is CancellationException || t is InterruptedException) throw t
-            Log.printStackTrace(TAG, "瓜分芝麻粒[处理失败] raw=$raw", t)
+            Log.printStackTrace(TAG, "瓜分芝麻粒[处理失败]", t)
             if (!ApplicationHookConstants.isOffline() && !Thread.currentThread().isInterrupted) {
-                AccountSessionCoordinator.withCurrentSession(identity) {
-                    TaskBlacklist.addToBlacklist(sesameCreditTaskBlacklistModule, taskKey)
+                if (taskKey.isNotBlank()) {
+                    AccountSessionCoordinator.withCurrentSession(identity) {
+                        TaskBlacklist.addToBlacklist(sesameCreditTaskBlacklistModule, taskKey)
+                    }
                 }
                 TaskExecutionReport.current()?.recordFlow(
                     TaskFlowExecutionState(), getName(), "瓜分芝麻粒",
-                    TaskFlowRunResult(false, false, false, 1, actionAttempted = true, failureCount = 1),
+                    TaskFlowRunResult(false, false, false, 1, actionAttempted = taskKey.isNotBlank(), failureCount = 1),
                 )
             }
         }
@@ -484,13 +508,17 @@ class AntSesameCredit : ModelTask() {
             override val moduleName = sesameCreditTaskBlacklistModule
             override val flowName = "芝麻小目标"
             override val continueCurrentRoundOnRetryableFailure = true
+            private var businessDate = ""
             override fun query(): JSONObject = JSONObject(AntSesameCreditRpcCall.querySmallGoals())
-            override fun isQuerySuccess(response: JSONObject): Boolean = ResChecker.checkRes(TAG, response)
+            override fun isQuerySuccess(response: JSONObject): Boolean =
+                ResChecker.checkRes(TAG, response) && isQueryComplete(response)
             override fun isQueryComplete(response: JSONObject): Boolean =
                 response.optJSONObject("data")?.optJSONArray("goals") != null &&
                     !response.optJSONObject("data")?.optJSONObject("meta")?.optString("businessDate").isNullOrBlank()
             override fun extractItems(response: JSONObject): List<TaskFlowItem> {
-                val goals = response.getJSONObject("data").getJSONArray("goals")
+                val data = response.getJSONObject("data")
+                businessDate = data.getJSONObject("meta").getString("businessDate")
+                val goals = data.getJSONArray("goals")
                 return (0 until goals.length()).map { index ->
                     val goal = goals.getJSONObject(index)
                     TaskFlowItem(
@@ -500,33 +528,54 @@ class AntSesameCredit : ModelTask() {
                     )
                 }
             }
+            private fun scheduled(goal: JSONObject?): Boolean {
+                val instance = goal?.optJSONObject("goalInstance") ?: return false
+                val startDate = instance.optString("startDate")
+                return goal.optString("action") == "WAIT" && goal.optBoolean("joined") &&
+                    instance.optString("operationGoalInstanceId").isNotBlank() &&
+                    instance.optString("status") == "SCHEDULED" &&
+                    businessDate.length == 10 && startDate.length == 10 && startDate > businessDate
+            }
+            override fun shouldSkip(item: TaskFlowItem): Boolean = scheduled(item.raw)
             override fun mapPhase(item: TaskFlowItem): TaskFlowPhase = when (item.status) {
-                "JOIN" -> TaskFlowPhase.SIGNUP_REQUIRED
+                "JOIN", "RESTART" -> TaskFlowPhase.SIGNUP_REQUIRED
                 "CHECKIN" -> TaskFlowPhase.READY_TO_COMPLETE
                 "CHECKED" -> TaskFlowPhase.TERMINAL
+                "WAIT" -> if (scheduled(item.raw)) TaskFlowPhase.BUSINESS_ACTION else TaskFlowPhase.UNKNOWN
                 else -> TaskFlowPhase.UNKNOWN
             }
-            override fun actionKey(item: TaskFlowItem, action: TaskFlowAction): String = "${action.logName}:${item.id}"
+            override fun actionKey(item: TaskFlowItem, action: TaskFlowAction): String =
+                "${action.logName}:${item.id}:${item.raw?.optJSONObject("goalInstance")?.optString("operationGoalInstanceId").orEmpty()}"
             override fun signup(item: TaskFlowItem): TaskFlowActionResult = complete(item)
             override fun complete(item: TaskFlowItem): TaskFlowActionResult {
                 val joining = item.status == "JOIN"
                 val instanceId = item.raw?.optJSONObject("goalInstance")?.optString("operationGoalInstanceId").orEmpty()
                 if (!joining && instanceId.isBlank()) {
                     return TaskFlowActionResult.failure(TaskRpcFailureType.NON_RETRYABLE_INVALID,
-                        message = "小目标缺少当前实例", continueCurrentRoundOnFailure = true)
+                        message = "小目标缺少当前实例", continueCurrentRoundOnFailure = true).copy(submissionStarted = false)
                 }
-                val raw = if (joining) AntSesameCreditRpcCall.joinSmallGoal(item.id)
-                    else AntSesameCreditRpcCall.checkinSmallGoal(item.id, instanceId)
+                val rpc = when (item.status) {
+                    "JOIN" -> "joinGoal"
+                    "RESTART" -> "restartGoal"
+                    else -> "checkinGoal"
+                }
+                val raw = when (item.status) {
+                    "JOIN" -> AntSesameCreditRpcCall.joinSmallGoal(item.id)
+                    "RESTART" -> AntSesameCreditRpcCall.restartSmallGoal(item.id, instanceId)
+                    else -> AntSesameCreditRpcCall.checkinSmallGoal(item.id, instanceId)
+                }
                 val response = JSONObject(raw)
                 if (!ResChecker.checkRes(TAG, response)) {
                     val code = response.optString("resultCode")
                     return TaskFlowActionResult.failure(classifySesameTaskFailure(code, response),
                         code = code, message = buildSesameRpcMessage(response, raw),
-                        rpc = if (joining) "joinGoal" else "checkinGoal", raw = raw,
+                        rpc = rpc, raw = raw,
                         stopCurrentRound = isSesameTaskFlowInterrupted(response), continueCurrentRoundOnFailure = true)
                 }
-                return TaskFlowActionResult.defer(DeferredReason.STATE_CONFIRMATION,
-                    message = "回查目标实例及当日签到", raw = raw, refreshAfterAction = true)
+                return TaskFlowActionResult(
+                    success = true, progressChanged = false, submissionStarted = true, rpc = rpc, raw = raw,
+                    message = if (joining || item.status == "RESTART") "确认目标报名" else "确认当日打卡",
+                )
             }
             override fun isPendingActionResolved(
                 item: TaskFlowItem, action: TaskFlowAction, response: JSONObject,
@@ -541,7 +590,15 @@ class AntSesameCredit : ModelTask() {
                 else item.raw?.optJSONObject("goalInstance")?.optString("operationGoalInstanceId")
                 if (expected.isNullOrBlank() || instance.optString("operationGoalInstanceId") != expected) return false
                 if (action == TaskFlowAction.SIGNUP) {
-                    return current.optBoolean("joined") && current.optString("action") in setOf("CHECKIN", "CHECKED")
+                    if (item.status == "RESTART" &&
+                        expected == item.raw?.optJSONObject("goalInstance")?.optString("operationGoalInstanceId")
+                    ) return false
+                    if (scheduled(current)) {
+                        Log.sesame("芝麻小目标[已报名] ${item.title} 开始日期=${instance.optString("startDate")}")
+                        return true
+                    }
+                    return instance.optString("status") == "ACTIVE" && current.optBoolean("joined") &&
+                        current.optString("action") in setOf("CHECKIN", "CHECKED")
                 }
                 val date = result.optString("acceptedDate")
                 val days = instance.optJSONArray("days") ?: return false
@@ -1160,6 +1217,7 @@ class AntSesameCredit : ModelTask() {
                 }
                 return@run SesameTaskRunSummary(
                     finishedAllRounds = finishedAllRounds,
+                    splitBrowseRemaining = adapter.splitBrowseRemaining,
                     completedCount = adapter.completedActionCount,
                     skippedCount = adapter.skippedTaskCount,
                 )
@@ -1202,10 +1260,12 @@ class AntSesameCredit : ModelTask() {
         var interrupted: Boolean = false
             private set
 
+        var splitBrowseRemaining: Int? = null
+            private set
         private var joinLimitReached = hasFlagToday(StatusFlags.FLAG_SESAME_JOIN_LIMIT_REACHED)
         private var joinLimitLogged = false
+        private var hasIncompleteQuery = false
         private val joinedRecordIds = mutableMapOf<String, String>()
-        private val processingTemplateRefreshKeys = mutableSetOf<String>()
         private val loggedSkipKeys = mutableSetOf<String>()
 
         override fun query(): JSONObject {
@@ -1214,17 +1274,44 @@ class AntSesameCredit : ModelTask() {
             if (result.has("resData")) {
                 result = result.getJSONObject("resData")
             }
+            if (!ResChecker.checkRes(TAG, result)) return result
+            val data = result.optJSONObject("data") ?: return result
+            if (data.optJSONArray("toCompleteVOS") == null && data.optJSONObject("dailyTaskListVO") == null) {
+                hasIncompleteQuery = true
+            }
+            val dailyRaw = AntSesameCreditRpcCall.queryDailySesameTasks()
+            val dailyRoot = parseJSONObjectOrNull(dailyRaw)
+            val dailyResponse = dailyRoot?.optJSONObject("resData") ?: dailyRoot
+            if (dailyResponse != null && (isSesameTaskFlowInterrupted(dailyResponse) ||
+                io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit.isStopResponse(dailyResponse))
+            ) return dailyResponse
+            val daily = dailyResponse?.takeIf { ResChecker.checkRes(TAG, it) }?.optJSONObject("data")
+            if (daily?.optJSONArray("toCompleteVOS") == null && daily?.optJSONArray("completeVOS") == null) {
+                hasIncompleteQuery = true
+                Log.error(TAG, "每日推荐任务列表查询失败 raw=$dailyRaw")
+            }
+            // 先保留各来源的记录，统一在构造任务实例后去重，不能在这里按模板吞掉其他记录。
+            for (key in listOf("toCompleteVOS", "completeVOS")) {
+                val incoming = daily?.optJSONArray(key) ?: continue
+                val merged = data.optJSONArray(key) ?: JSONArray().also { data.put(key, it) }
+                for (index in 0 until incoming.length()) {
+                    val task = incoming.optJSONObject(index) ?: continue
+                    merged.put(task)
+                }
+            }
             val positionsRaw = AntSesameCreditRpcCall.queryPositionTasks("zml_split_activity", "new")
             val positionsResponse = JSONObject(positionsRaw)
             val positions = positionsResponse.optJSONObject("resData") ?: positionsResponse
             if (ResChecker.checkRes(TAG, positions)) {
-                if (!ResChecker.checkRes(TAG, result)) result = JSONObject(positions.toString())
-                else {
-                    val data = result.optJSONObject("data") ?: JSONObject().also { result.put("data", it) }
-                    data.put("positionMapper", positions.optJSONObject("data")?.optJSONObject("positionMapper"))
-                    data.put("taskMapper", positions.optJSONObject("data")?.optJSONObject("taskMapper"))
-                }
-            } else Log.error(TAG, "芝麻分组任务查询失败 raw=$positionsRaw")
+                data.put("positionMapper", positions.optJSONObject("data")?.optJSONObject("positionMapper"))
+                data.put("taskMapper", positions.optJSONObject("data")?.optJSONObject("taskMapper"))
+            } else {
+                if (isSesameTaskFlowInterrupted(positions) ||
+                    io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit.isStopResponse(positions)
+                ) return positions
+                hasIncompleteQuery = true
+                Log.error(TAG, "芝麻分组任务查询失败 raw=$positionsRaw")
+            }
             result.put("_raw", response)
             return result
         }
@@ -1234,8 +1321,8 @@ class AntSesameCredit : ModelTask() {
 
         override fun isQueryComplete(response: JSONObject): Boolean {
             val data = response.optJSONObject("data") ?: return false
-            return (data.optJSONObject("dailyTaskListVO") != null || data.optJSONArray("toCompleteVOS") != null) &&
-                data.optJSONObject("positionMapper") != null && data.optJSONObject("taskMapper") != null
+            return !hasIncompleteQuery && data.optJSONObject("positionMapper") != null &&
+                data.optJSONObject("taskMapper") != null
         }
 
         override fun extractItems(response: JSONObject): List<TaskFlowItem> {
@@ -1267,12 +1354,21 @@ class AntSesameCredit : ModelTask() {
             )
             val positions = taskObj.optJSONObject("positionMapper")
             val groups = taskObj.optJSONObject("taskMapper")
+            val split = positions?.optString("zml_split_activity")?.takeIf { it.isNotBlank() }
+                ?.let { groups?.optJSONObject(it) }
+            val remaining = split?.optJSONArray("toCompleteVOS")
+            val completed = split?.optJSONArray("completeVOS")
+            // 浏览进度不代表已摇奖，达标与结算以活动的参与记录为准。
+            splitBrowseRemaining = if (remaining != null && completed != null &&
+                (remaining.length() > 0 || completed.length() > 0) &&
+                (0 until completed.length()).all { completed.optJSONObject(it)?.optBoolean("finishFlag") == true }
+            ) remaining.length() else null
             positions?.keys()?.asSequence()?.map { positions.optString(it) }?.distinct()?.forEach { key ->
                 val group = groups?.optJSONObject(key) ?: return@forEach
                 appendSesameCreditTaskItems(items, group.optJSONArray("toCompleteVOS"), "position.$key.toCompleteVOS")
                 appendSesameCreditTaskItems(items, group.optJSONArray("completeVOS"), "position.$key.completeVOS")
             }
-            return items.asReversed().distinctBy { it.id }.asReversed()
+            return items.asReversed().distinctBy { blacklistKey(it, TaskFlowAction.COMPLETE) }.asReversed()
         }
 
         override fun mapPhase(item: TaskFlowItem): TaskFlowPhase {
@@ -1378,28 +1474,6 @@ class AntSesameCredit : ModelTask() {
                     continueCurrentRoundOnFailure = true,
                 )
             }
-            if (!joinSuccess && isSesameProcessingTemplate(errorCode)) {
-                if (!processingTemplateRefreshKeys.add(taskTemplateId)) {
-                    return TaskFlowActionResult.failure(
-                        failureType = TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
-                        code = errorCode,
-                        message = "已有进行中生活记录但刷新后未返回recordId: $resultView",
-                        rpc = "AntSesameCreditRpcCall.joinSesameTask",
-                        raw = joinRes,
-                        detail = sesameCreditActionDetail(item, "join"),
-                    )
-                }
-                Log.sesame("芝麻信用💳[已有进行中生活记录，刷新任务列表后继续]#${item.title}")
-                return TaskFlowActionResult(
-                    success = true,
-                    code = errorCode,
-                    message = resultView,
-                    rpc = "AntSesameCreditRpcCall.joinSesameTask",
-                    raw = joinRes,
-                    detail = sesameCreditActionDetail(item, "join") + " processingTemplateRefresh=true",
-                    refreshAfterAction = true,
-                )
-            }
             if (!joinSuccess) {
                 RpcOfflineRisk.enterOfflineIfNeeded(TAG, responseObj)
                 val failureType = classifySesameTaskFailure(errorCode, responseObj)
@@ -1454,23 +1528,10 @@ class AntSesameCredit : ModelTask() {
             action: TaskFlowAction,
             result: TaskFlowActionResult,
         ) {
-            if (isSesameProcessingTemplateRefresh(result)) {
-                return
-            }
             if (action == TaskFlowAction.SIGNUP) {
                 joinedActionCount++
                 Log.sesame("芝麻信用💳[领取任务成功]#${item.title}")
-            } else {
-                completedActionCount++
-            }
-        }
-
-        override fun afterDeferred(
-            item: TaskFlowItem,
-            action: TaskFlowAction,
-            result: TaskFlowActionResult,
-        ) {
-            if (action == TaskFlowAction.COMPLETE && result.deferredReason == DeferredReason.STATE_CONFIRMATION) {
+            } else if (result.submissionStarted != false) {
                 completedActionCount++
             }
         }
@@ -2318,7 +2379,7 @@ class AntSesameCredit : ModelTask() {
     /**
      * 芝麻炼金
      */
-    internal suspend fun doSesameAlchemy(executionState: TaskFlowExecutionState): Unit =
+    internal suspend fun doSesameAlchemy(plan: AntSesameCreditWorkflowPlan): Unit =
         CoroutineUtils.run {
             try {
                 Log.sesame("开始执行芝麻炼金⚗️")
@@ -2402,7 +2463,7 @@ class AntSesameCredit : ModelTask() {
                 }
 
                 // ================= Step 3: 自动做任务 =================
-                processAlchemyTaskListsUntilStable(executionState)
+                plan.alchemyTasksComplete = processAlchemyTaskListsUntilStable(plan.alchemyExecutionState)
 
                 // 待收反馈在信用、炼金及关联任务汇合后统一领取，再进入消费阶段。
             } catch (t: Throwable) {
@@ -2411,8 +2472,9 @@ class AntSesameCredit : ModelTask() {
             }
         }
 
-    internal suspend fun finishSesameAlchemy(executionState: TaskFlowExecutionState) {
+    internal suspend fun finishSesameAlchemy(plan: AntSesameCreditWorkflowPlan) {
         if (ApplicationHookConstants.isOffline()) return
+        val executionState = plan.alchemyExecutionState
         var pending = queryExplicitUnclaimedSesameFeedback("芝麻炼金[消费前反馈回查]")
             ?.let(::buildUnclaimedSesameFeedbackItems) ?: return
         if (pending.isNotEmpty()) {
@@ -2426,20 +2488,20 @@ class AntSesameCredit : ModelTask() {
             return
         }
         val withdrawState = SesameAlchemyWithdrawState()
+        var tasksComplete = plan.alchemyTasksComplete
+        var restored = restoreSesameAlchemyStaminaIfNeeded(executionState)
         while (!ApplicationHookConstants.isOffline() && !Thread.currentThread().isInterrupted) {
-            restoreSesameAlchemyStaminaIfNeeded(executionState)
-            processAlchemyTaskListsUntilStable(executionState)
-            runSesameAlchemyCycles(withdrawState, executionState, allowPaidAlchemy = sesameAlchemyConsume?.value == true)
-            if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) return
-            val tasksComplete = processAlchemyTaskListsUntilStable(executionState)
-            if (withdrawState.confirmationPending ||
-                UserDataStoreManager.getCurrentInstance()?.get("sesame_alchemy_consumption_pending", String::class.java) != null
-            ) return
-            if ("alchemyExecute" !in TaskBlacklist.getBlacklist(getName()) &&
-                restoreSesameAlchemyStaminaIfNeeded(executionState)
-            ) continue
-            if (tasksComplete) setFlagToday(StatusFlags.FLAG_SESAME_ALCHEMY_TASKS_DONE)
-            break
+            val advanced = runSesameAlchemyCycles(withdrawState, executionState, allowPaidAlchemy = sesameAlchemyConsume?.value == true)
+            if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted || withdrawState.confirmationPending) return
+            if (advanced || restored) {
+                tasksComplete = processAlchemyTaskListsUntilStable(executionState)
+            }
+            if (!advanced || "alchemyExecute" in TaskBlacklist.getBlacklist(getName())) break
+            restored = restoreSesameAlchemyStaminaIfNeeded(executionState)
+            if (!restored) break
+        }
+        if (tasksComplete && !ApplicationHookConstants.isOffline() && !Thread.currentThread().isInterrupted) {
+            setFlagToday(StatusFlags.FLAG_SESAME_ALCHEMY_TASKS_DONE)
         }
     }
 
@@ -2447,50 +2509,40 @@ class AntSesameCredit : ModelTask() {
         withdrawState: SesameAlchemyWithdrawState,
         executionState: TaskFlowExecutionState,
         allowPaidAlchemy: Boolean,
-    ) {
-        if ("alchemyExecute" in TaskBlacklist.getBlacklist(getName())) return
-        val store = UserDataStoreManager.getCurrentInstance() ?: return
+    ): Boolean {
+        var advanced = false
+        if ("alchemyExecute" in TaskBlacklist.getBlacklist(getName())) return advanced
+        val store = UserDataStoreManager.getCurrentInstance() ?: return advanced
         val epoch = AccountSessionCoordinator.currentSessionEpoch()
         val identity = io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit.captureIdentity()
-        val pendingKey = "sesame_alchemy_consumption_pending"
         var data = querySesameAlchemyHomeData("炼金首页查询") ?: run {
             if (!ApplicationHookConstants.isOffline() && !Thread.currentThread().isInterrupted) {
                 TaskExecutionReport.current()?.recordFlow(
                     executionState, getName(), "炼金首页查询",
-                    TaskFlowRunResult(false, false, false, 1, actionAttempted = true, failureCount = 1),
+                    TaskFlowRunResult(false, false, false, 1, actionAttempted = false, failureCount = 1),
                 )
             }
-            return
+            return advanced
         }
-        if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return
-        val previous = store.get(pendingKey, String::class.java)?.let(::JSONObject)
-        if (previous != null) {
-            val confirmed = listOf("freeAlchemyNum", "alchemyNum", "finishAlchemyCount", "goldBalance")
-                .any { previous.has(it) && data.has(it) && previous.optLong(it) != data.optLong(it) }
-            if (!confirmed) {
-                withdrawState.confirmationPending = true
-                Log.sesame("芝麻炼金[上次消费尚未确认，保留回查，不重复炼金]")
-                return
-            }
-            store.remove(pendingKey)
-        }
+        if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return advanced
         var levelFull = data.optBoolean("levelFull", false)
         while (!ApplicationHookConstants.isOffline() && !Thread.currentThread().isInterrupted) {
-            if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return
+            if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return advanced
             if (levelFull || data.optString("roundStatus") == "WAIT_WITHDRAW") {
                 withdrawState.confirmationPending = true
                 if (!claimSesameAlchemyFullLevelRedPacket(withdrawState)) {
                     Log.sesame("芝麻炼金⚗️[满级提现处理未确认] 停止本轮炼金，保留后续自然调度")
-                    return
+                    return advanced
                 }
 
-                data = querySesameAlchemyHomeData("满级红包领取后炼金首页回查") ?: return
-                if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return
+                data = querySesameAlchemyHomeData("满级红包领取后炼金首页回查") ?: return advanced
+                if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return advanced
                 if (data.optString("roundStatus") == "WAIT_WITHDRAW" || data.optBoolean("levelFull", false)) {
                     Log.sesame("芝麻炼金⚗️[满级红包领取后尚未进入下一轮] 停止本轮炼金，保留后续自然调度")
-                    return
+                    return advanced
                 }
                 // 提现资格及首页均已确认，下一轮满级时才允许再次提交提现。
+                advanced = true
                 withdrawState.submitted = false
                 withdrawState.confirmationPending = false
             }
@@ -2498,57 +2550,52 @@ class AntSesameCredit : ModelTask() {
             val cost = data.optInt("alchemyCostZml", -1)
             val zmlBalance = data.optLong("zmlBalance", -1L)
             val capReached = data.optBoolean("capReached", false)
-            val staminaDepleted = if (data.optString("staminaVersion") == "V2") {
-                data.optString("staminaStatus") == "EXHAUSTED" || data.optBoolean("staminaExhausted", false)
-            } else {
-                sesameAlchemyIgnoreStamina?.value != true &&
-                    (data.optBoolean("staminaExhausted", false) || data.optInt("staminaCurrent", -1) == 0)
-            }
-            if (staminaDepleted ||
-                (freeAlchemyNum <= 0 && (!allowPaidAlchemy || capReached ||
-                    data.optInt("alchemyNum", 0) <= 0 || cost <= 0 || zmlBalance < cost))
+            if (freeAlchemyNum <= 0 && (!allowPaidAlchemy || capReached ||
+                    data.optInt("alchemyNum", 0) <= 0 || cost <= 0 || zmlBalance < cost)
             ) break
-            if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return
-            store.put(pendingKey, data.toString(), requirePersistence = true)
+            if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return advanced
             var failed = true
+            var stopToday = false
             try {
                 val alchemyRes = AntSesameCreditRpcCall.Zmxy.Alchemy.alchemyExecute()
-                val alchemyJo = parseSesameAlchemyRpcResponse(alchemyRes, "炼金") ?: run {
-                    withdrawState.confirmationPending = true
-                    return
-                }
-                if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return
+                val alchemyJo = parseSesameAlchemyRpcResponse(alchemyRes, "炼金") ?: return advanced
+                if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return advanced
                 if (isSesameAlchemyCapReached(alchemyJo) && freeAlchemyNum <= 0) {
-                    store.remove(pendingKey)
                     failed = false
                     break
                 }
                 val alData = alchemyJo.optJSONObject("data")
-                if (!ResChecker.checkRes(TAG, alchemyJo) || alData?.opt("success") == false) {
-                    val rejected = !alchemyJo.has("rpcMethod") &&
-                        (alchemyJo.opt("success") == false || alData?.opt("success") == false)
-                    if (rejected) store.remove(pendingKey)
-                    else withdrawState.confirmationPending = true
-                    Log.error(TAG, "芝麻炼金失败 failErrorCode=${alData?.optString("failErrorCode").orEmpty()} raw=$alchemyRes")
-                    return
+                val accepted = ResChecker.checkRes(TAG, alchemyJo)
+                if (!accepted || alData?.opt("success") == false) {
+                    val code = alData?.optString("failErrorCode").orEmpty().ifBlank {
+                        alchemyJo.optString("errorCode").ifBlank { alchemyJo.optString("resultCode") }
+                    }
+                    // 引导拒绝是本次失败，不重放消费，也不替后续独立的任务和精力恢复决定全天资格。
+                    val error = if (accepted) alData else alchemyJo
+                    stopToday = code != "ALCHEMY_BLOCK_OUTTAG_GUIDE" &&
+                        (explicitSesameTaskRetryable(error) == false ||
+                            classifySesameTaskFailure(code, error) == TaskRpcFailureType.NON_RETRYABLE_INVALID)
+                    Log.error(TAG, "芝麻炼金失败 failErrorCode=$code raw=$alchemyRes")
+                    return advanced
                 }
                 if (alData == null) {
-                    withdrawState.confirmationPending = true
                     Log.error(TAG, "芝麻炼金失败，响应缺少data raw=$alchemyRes")
-                    return
+                    return advanced
                 }
-                val refreshed = querySesameAlchemyHomeData("炼金后首页回查") ?: run {
-                    withdrawState.confirmationPending = true
-                    return
+                val refreshed = querySesameAlchemyHomeData("炼金后首页回查") ?: return advanced
+                if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return advanced
+                val countUsed = listOf("freeAlchemyNum", "alchemyNum").any {
+                    val remaining = refreshed.optInt(it, -1)
+                    remaining >= 0 && remaining < data.optInt(it, -1)
                 }
-                if (AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) !is AccountSessionCheck.Current) return
-                val progressed = listOf("freeAlchemyNum", "alchemyNum", "finishAlchemyCount", "goldBalance")
-                    .any { data.has(it) && refreshed.has(it) && data.optLong(it) != refreshed.optLong(it) }
+                val progressed = listOf("finishAlchemyCount", "goldBalance", "currentLevel", "alchemyProgress").any {
+                    refreshed.optDouble(it) > data.optDouble(it)
+                } || (countUsed && alData.optInt("goldNum") > 0) ||
+                    alData.optBoolean("levelFull") || refreshed.optBoolean("levelFull")
                 if (!progressed) {
-                    withdrawState.confirmationPending = true
                     val stateFields = listOf(
                         "freeAlchemyNum", "alchemyNum", "finishAlchemyCount", "goldBalance", "zmlBalance",
-                        "staminaCurrent", "staminaStatus", "staminaExhausted",
+                        "currentLevel", "alchemyProgress", "staminaCurrent", "staminaStatus", "staminaExhausted",
                     )
                     Log.error(
                         TAG,
@@ -2556,9 +2603,9 @@ class AntSesameCredit : ModelTask() {
                             "before=${stateFields.associateWith { data.opt(it) }} " +
                             "after=${stateFields.associateWith { refreshed.opt(it) }}",
                     )
-                    return
+                    return advanced
                 }
-                store.remove(pendingKey)
+                advanced = true
                 failed = false
                 Log.sesame("芝麻炼金[炼金已确认]#获得${alData.optInt("goldNum")}金 | 芝麻粒余额${refreshed.optLong("zmlBalance", -1L)}")
                 data = refreshed
@@ -2568,15 +2615,16 @@ class AntSesameCredit : ModelTask() {
                     failed = false
                     throw t
                 }
-                withdrawState.confirmationPending = true
                 Log.printStackTrace(TAG, "芝麻炼金调用或回查异常，停止本次消费", t)
-                return
+                return advanced
             } finally {
                 if (failed && !ApplicationHookConstants.isOffline() && !Thread.currentThread().isInterrupted &&
                     AccountSessionCoordinator.checkCurrentSession(store.uid, epoch) is AccountSessionCheck.Current
                 ) {
-                    AccountSessionCoordinator.withCurrentSession(identity) {
-                        TaskBlacklist.addToBlacklist(getName(), "alchemyExecute", "芝麻炼金")
+                    if (stopToday) {
+                        AccountSessionCoordinator.withCurrentSession(identity) {
+                            TaskBlacklist.addToBlacklist(getName(), "alchemyExecute", "芝麻炼金")
+                        }
                     }
                     TaskExecutionReport.current()?.recordFlow(
                         executionState, getName(), "芝麻炼金",
@@ -2585,6 +2633,7 @@ class AntSesameCredit : ModelTask() {
                 }
             }
         }
+        return advanced
     }
 
     private suspend fun querySesameAlchemyHomeData(action: String): JSONObject? {
@@ -2871,24 +2920,26 @@ class AntSesameCredit : ModelTask() {
             private set
 
         private val joinedRecordIds = mutableMapOf<String, String>()
-        private val processingTemplateRefreshKeys = mutableSetOf<String>()
         private val loggedSkipKeys = mutableSetOf<String>()
 
         override fun query(): JSONObject {
             val raw = AntSesameCreditRpcCall.Zmxy.Alchemy.alchemyQueryListV3()
             val response = JSONObject(raw)
-            var payload = response.optJSONObject("resData") ?: response
+            val payload = response.optJSONObject("resData") ?: response
+            if (!ResChecker.checkRes(TAG, payload)) return payload
+            val data = payload.optJSONObject("data") ?: return payload
             val positionsRaw = AntSesameCreditRpcCall.queryPositionTasks("popup_tilizhi,popup_baojika", "alchemy")
             val positionsResponse = JSONObject(positionsRaw)
             val positions = positionsResponse.optJSONObject("resData") ?: positionsResponse
             if (ResChecker.checkRes(TAG, positions)) {
-                if (!ResChecker.checkRes(TAG, payload)) payload = JSONObject(positions.toString())
-                else {
-                    val data = payload.optJSONObject("data") ?: JSONObject().also { payload.put("data", it) }
-                    data.put("positionMapper", positions.optJSONObject("data")?.optJSONObject("positionMapper"))
-                    data.put("taskMapper", positions.optJSONObject("data")?.optJSONObject("taskMapper"))
-                }
-            } else Log.error(TAG, "炼金弹窗任务查询失败 raw=$positionsRaw")
+                data.put("positionMapper", positions.optJSONObject("data")?.optJSONObject("positionMapper"))
+                data.put("taskMapper", positions.optJSONObject("data")?.optJSONObject("taskMapper"))
+            } else {
+                if (isSesameTaskFlowInterrupted(positions) ||
+                    io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit.isStopResponse(positions)
+                ) return positions
+                Log.error(TAG, "炼金弹窗任务查询失败 raw=$positionsRaw")
+            }
             return JSONObject(payload.toString()).put("_raw", raw)
         }
 
@@ -2927,7 +2978,7 @@ class AntSesameCredit : ModelTask() {
                 }
                 Status.setFlagToday(StatusFlags.FLAG_FARM_ZHIMA_PIGEON_HIRE_DONE)
             }
-            return items.asReversed().distinctBy { it.id }.asReversed()
+            return items.asReversed().distinctBy { blacklistKey(it, TaskFlowAction.COMPLETE) }.asReversed()
         }
 
         override fun mapPhase(item: TaskFlowItem): TaskFlowPhase {
@@ -3025,23 +3076,6 @@ class AntSesameCredit : ModelTask() {
             val (joinRes, joinJo) = joinSesameTask(templateId, "alchemy")
             val errorCode = joinJo.optString("resultCode", joinJo.optString("errorCode", ""))
             val resultView = buildSesameRpcMessage(joinJo, joinRes)
-            if (!AntSesameCreditRpcCall.isRpcSuccess(joinRes) && isSesameProcessingTemplate(errorCode)) {
-                if (!processingTemplateRefreshKeys.add(templateId)) {
-                    return TaskFlowActionResult.failure(
-                        failureType = TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
-                        code = errorCode,
-                        message = "已有进行中生活记录但刷新后未返回recordId: $resultView",
-                        rpc = "AntSesameCreditRpcCall.joinSesameTask",
-                        raw = joinRes,
-                        detail = alchemyActionDetail(item, "join"),
-                    )
-                }
-                Log.sesame("芝麻炼金⚗️[已有进行中生活记录，刷新任务列表后继续]#${item.title}")
-                return TaskFlowActionResult.success(
-                    refreshAfterAction = true,
-                    progressChanged = false,
-                )
-            }
             if (!AntSesameCreditRpcCall.isRpcSuccess(joinRes)) {
                 RpcOfflineRisk.enterOfflineIfNeeded(TAG, joinJo)
                 return TaskFlowActionResult.failure(
@@ -3069,10 +3103,7 @@ class AntSesameCredit : ModelTask() {
             }
             joinedRecordIds[templateId] = recordId
             Log.sesame("芝麻炼金⚗️[领取任务成功]#${item.title}")
-            return TaskFlowActionResult.success(
-                refreshAfterAction = true,
-                progressChanged = false,
-            )
+            return TaskFlowActionResult.success()
         }
 
         override fun complete(item: TaskFlowItem): TaskFlowActionResult {
@@ -3104,17 +3135,7 @@ class AntSesameCredit : ModelTask() {
             action: TaskFlowAction,
             result: TaskFlowActionResult,
         ) {
-            if (action == TaskFlowAction.COMPLETE) {
-                submittedActionCount++
-            }
-        }
-
-        override fun afterDeferred(
-            item: TaskFlowItem,
-            action: TaskFlowAction,
-            result: TaskFlowActionResult,
-        ) {
-            if (action == TaskFlowAction.COMPLETE && result.deferredReason == DeferredReason.STATE_CONFIRMATION) {
+            if (action == TaskFlowAction.COMPLETE && result.submissionStarted != false) {
                 submittedActionCount++
             }
         }
@@ -3753,7 +3774,13 @@ class AntSesameCredit : ModelTask() {
                 item.raw?.optString("sendCampTriggerType") == "EVENT_TRIGGER" &&
                 findZhimaTreePushModelDelegate(item.toZhimaTreeTaskRef()) == null
             ) {
-                return TaskFlowPhase.BUSINESS_ACTION
+                val decision = GameCenterPlayRpcCall.resolveTaskAction(item.raw)
+                return when (decision.action) {
+                    GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT,
+                    GameCenterPlayRpcCall.TaskAction.DURATION_ONLY,
+                    GameCenterPlayRpcCall.TaskAction.EXTERNAL_BROWSE -> TaskFlowPhase.SIGNUP_COMPLETE
+                    else -> TaskFlowPhase.BUSINESS_ACTION
+                }
             }
             return phase
         }
@@ -3884,6 +3911,28 @@ class AntSesameCredit : ModelTask() {
                     (if (taskRef.prizeName.isEmpty()) "" else " (${taskRef.prizeName})"),
             )
             tryDelegateZhimaTreePushModelSend(item, taskRef)?.let { return it }
+            if (item.raw?.optString("sendCampTriggerType") == "EVENT_TRIGGER") {
+                val decision = GameCenterPlayRpcCall.resolveTaskAction(item.raw)
+                return runBlocking(TaskExecutionReport.current()?.context ?: EmptyCoroutineContext) {
+                    GameCenterPlayRpcCall.advanceTask(
+                        "zhimaTreeGame:${item.id}:${item.raw.optString("taskOrderId")}", decision, item.raw,
+                        channel = "", detail = zhimaTreeActionDetail(item, "send"), logger = Log::sesame,
+                        confirmProgress = {
+                            val response = query()
+                            if (!isQuerySuccess(response) || !isQueryComplete(response)) {
+                                null
+                            } else {
+                                extractItems(response).firstOrNull {
+                                    it.id == item.id &&
+                                        it.raw?.optString("taskOrderId") == item.raw.optString("taskOrderId")
+                                }?.let { current ->
+                                    mapPhase(current) in setOf(TaskFlowPhase.REWARD_READY, TaskFlowPhase.TERMINAL)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
             val sendResult = doTaskActionResult(taskRef, "send")
             if (sendResult.success) {
                 pendingSentTaskRefs[taskRef.key()] = taskRef
@@ -4002,8 +4051,7 @@ class AntSesameCredit : ModelTask() {
                 if (!seenTaskKeys.add(key)) {
                     continue
                 }
-                val item = taskRef.toTaskFlowItem(sourceName)
-                item.raw?.put("sendCampTriggerType", task.optString("sendCampTriggerType"))
+                val item = taskRef.toTaskFlowItem(sourceName, sourceTask = task)
                 target.add(item)
             }
         }
@@ -4080,9 +4128,10 @@ class AntSesameCredit : ModelTask() {
         private fun ZhimaTreeTaskRef.toTaskFlowItem(
             sourceName: String,
             syntheticReceive: Boolean = false,
+            sourceTask: JSONObject? = null,
         ): TaskFlowItem {
             val raw =
-                JSONObject()
+                JSONObject(sourceTask?.toString() ?: "{}")
                     .put("title", title)
                     .put("prizeName", prizeName)
                     .put("status", status)
@@ -4095,10 +4144,10 @@ class AntSesameCredit : ModelTask() {
                     .put("taskType", taskType)
                     .put("taskMaterialType", taskMaterialType)
                     .put("taskChannel", taskChannel)
-                    .put("chInfo", chInfo)
+                    .put("chInfo", sourceTask?.optString("chInfo") ?: chInfo)
                     .put("refer", refer)
                     .put("playInfo", playInfo)
-                    .put("appId", appId)
+                    .put("appId", sourceTask?.optString("appId") ?: appId)
                     .put("_sourceList", sourceName)
                     .put("_syntheticReceive", syntheticReceive)
             val safeTaskId = taskId.orEmpty()
@@ -4135,6 +4184,7 @@ class AntSesameCredit : ModelTask() {
 
         private fun TaskFlowItem.toZhimaTreeTaskRef(): ZhimaTreeTaskRef {
             val raw = raw ?: JSONObject()
+            val taskContext = resolveZhimaTreeTaskContext(raw)
             val candidatesJson = raw.optJSONArray("taskIdCandidates")
             val candidates = mutableListOf<String>()
             if (candidatesJson != null) {
@@ -4155,10 +4205,10 @@ class AntSesameCredit : ModelTask() {
                 taskType = raw.optString("taskType"),
                 taskMaterialType = raw.optString("taskMaterialType"),
                 taskChannel = raw.optString("taskChannel"),
-                chInfo = raw.optString("chInfo"),
+                chInfo = taskContext.chInfo,
                 refer = raw.optString("refer"),
                 playInfo = raw.optString("playInfo"),
-                appId = raw.optString("appId"),
+                appId = taskContext.appId,
                 sourceName = raw.optString("_sourceList"),
             )
         }
@@ -5571,12 +5621,6 @@ class AntSesameCredit : ModelTask() {
             return payload.optJSONObject("resData")?.let(::isExplicitSesameTaskFailure) ?: false
         }
 
-        private fun isSesameProcessingTemplate(errorCode: String): Boolean =
-            errorCode.trim() == "PROMISE_HAS_PROCESSING_TEMPLATE"
-
-        private fun isSesameProcessingTemplateRefresh(result: TaskFlowActionResult): Boolean =
-            result.detail.contains("processingTemplateRefresh=true")
-
         private fun joinSesameTask(
             taskTemplateId: String,
             sceneCode: String,
@@ -5816,14 +5860,22 @@ class AntSesameCredit : ModelTask() {
     }
 
     private fun sesameFloatingBallContract(task: JSONObject): SesameFloatingBallContract? {
-        val parameters = sesameActionUrlParameters(task)
-        if (!isSesameP2eFloatingBallTask(task) && parameters["taskType"] != "durationTask") return null
+        val descriptor = GameCenterPlayRpcCall.describeTask(task)
+        val parameters = descriptor.urlParameters
+        val p2e = isSesameP2eFloatingBallTask(task)
+        if (!p2e) {
+            if (parameters["taskType"] != "durationTask" || parameters["themeId"] == "sceneGame") return null
+            // 内页有自己的来源时，保留页面返回的 browseTaskVO 处理路径。
+            val page = descriptor.externalGameCenterUrl
+            if (page != null && !extractQueryParam(page, "chInfo").isNullOrBlank()) return null
+        }
         val objects = sesameGameContractObjects(task)
         val sceneId = firstNonBlank(objects, parameters, "sceneId")
         val taskId = firstNonBlank(objects, parameters, "taskId")
         val moduleId = firstNonBlank(objects, parameters, "moduleId")
         val guideType = firstNonBlank(objects, parameters, "guideType")
-        val source = firstNonBlank(objects, parameters, "source", "chInfo")
+        val source = if (p2e) firstNonBlank(objects, parameters, "source", "chInfo")
+            else parameters["chInfo"].orEmpty().ifBlank { firstNonBlank(objects, parameters, "source", "chInfo") }
         if (sceneId.isBlank() || taskId.isBlank() || moduleId.isBlank() || guideType.isBlank() || source.isBlank()) {
             return null
         }
@@ -5996,19 +6048,12 @@ class AntSesameCredit : ModelTask() {
     ): Boolean? {
         if (item.type == "AD_TASK") return null
         val recordId = item.raw?.optString("recordId").orEmpty()
-        if (recordId.isBlank()) {
-            if (action != TaskFlowAction.SIGNUP) return null
-            return true.takeIf {
-                items.any { current ->
-                    current.id == item.id && current.type == item.type && current.sceneCode == item.sceneCode &&
-                        !current.raw?.optString("recordId").isNullOrBlank()
-                }
-            }
-        }
+        if (recordId.isBlank()) return null
         val acceptedPush = action == TaskFlowAction.COMPLETE &&
             submitted?.optString("rpc") == "AntSesameCreditRpcCall.finishSesameTask"
         val matching = items.filter {
-            it.id == item.id && it.type == item.type && it.raw?.optString("recordId") == recordId
+            it.id == item.id && it.type == item.type && it.sceneCode == item.sceneCode &&
+                it.raw?.optString("recordId") == recordId
         }
         if (matching.any {
             it.raw?.optBoolean("finishFlag", false) == true ||
@@ -6129,6 +6174,9 @@ class AntSesameCredit : ModelTask() {
                 detail = actionDetail,
             )
         }
+        val templateId = task.optString("templateId").trim()
+        val recordId = task.optString("recordId").trim()
+        // durationTask 的场景和任务在内页，来源可以在外层；完整的浮球任务优先于通用页面浏览。
         val floatingBall = sesameFloatingBallContract(task)
         if (floatingBall != null) {
             return completeSesameFloatingBallTask(
@@ -6151,6 +6199,11 @@ class AntSesameCredit : ModelTask() {
         }
 
         val gameDecision = GameCenterPlayRpcCall.resolveTaskAction(task, directFinishSupported = true)
+        if (gameDecision.action == GameCenterPlayRpcCall.TaskAction.EXTERNAL_BROWSE) {
+            return GameCenterPlayRpcCall.advanceExternalBrowseTask(
+                "sesameBrowse:$templateId:$recordId", task,
+            )
+        }
         if (gameDecision.action == GameCenterPlayRpcCall.TaskAction.DURATION_ONLY) {
             val directGameContract = gameDecision.contract ?: return TaskFlowActionResult.defer(
                 deferredReason = DeferredReason.PREREQUISITE_PENDING,
@@ -6174,8 +6227,6 @@ class AntSesameCredit : ModelTask() {
                 NonDurationGameTask.advance(mappedTask, task, detail = actionDetail, logger = Log::sesame)
             }
         }
-        val templateId = task.optString("templateId").trim()
-        val recordId = task.optString("recordId").trim()
         if (recordId.isBlank()) {
             return TaskFlowActionResult.failure(
                 failureType = TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
@@ -6206,7 +6257,11 @@ class AntSesameCredit : ModelTask() {
         if (!feedbackResult.success && feedbackResult.failureType != TaskRpcFailureType.TERMINAL_DONE) {
             return feedbackResult
         }
-        val confirmation = confirmSesameLifeRecord(spec.version, templateId, recordId)
+        // 正常推送后的全量列表由任务流按批刷新；回调已是终态时先确认原记录，避免再推送。
+        val confirmation = confirmSesameLifeRecord(
+            spec.version, templateId, recordId,
+            queryTaskList = feedbackResult.failureType == TaskRpcFailureType.TERMINAL_DONE,
+        )
         if (confirmation.failureType != null) {
             return confirmation.copy(detail = "$actionDetail ${confirmation.detail}")
         }
@@ -6250,10 +6305,7 @@ class AntSesameCredit : ModelTask() {
                 )
             }
         }
-        if (task.optString("taskType") == "COUNT_DOWN") {
-            val visitTimeMs = task.optLong("vstTime", 0L)
-            if (visitTimeMs > 0L) CoroutineUtils.sleepCompat(visitTimeMs)
-        }
+
         val finishRes = AntSesameCreditRpcCall.finishSesameTask(recordId)
         val finishJo = parseJSONObjectOrNull(finishRes)
             ?: return TaskFlowActionResult.failure(
@@ -6278,18 +6330,16 @@ class AntSesameCredit : ModelTask() {
             spec.joinedRecordIds?.remove(templateId)
             val finishCode = finishJo.optString("resultCode", "SUCCESS").ifBlank { "SUCCESS" }
             Log.sesame(
-                "${spec.logPrefix}[生活记录推送已接受，等待列表确认]#$taskTitle " +
-                    "templateId=$templateId recordId=$recordId completionMode=PUSH_ACTIVITY " +
-                    "feedbackCode=$feedbackCode finishCode=$finishCode confirmationState=PENDING",
+                "${spec.logPrefix}[生活记录推送已接受]#$taskTitle " +
+                    "templateId=$templateId recordId=$recordId feedbackCode=$feedbackCode finishCode=$finishCode",
             )
-            return TaskFlowActionResult.defer(
-                deferredReason = DeferredReason.STATE_CONFIRMATION,
-                message = "生活记录推送已提交，等待任务列表确认",
+            return TaskFlowActionResult(
+                success = true, progressChanged = false, submissionStarted = true,
+                message = "按任务列表确认生活记录",
                 rpc = "AntSesameCreditRpcCall.finishSesameTask",
                 raw = finishRes,
-                detail = "$actionDetail templateId=$templateId recordId=$recordId completionMode=PUSH_ACTIVITY feedbackCode=$feedbackCode finishCode=$finishCode confirmationState=PENDING",
-                refreshAfterAction = true,
-            ).copy(submissionStarted = true)
+                detail = "$actionDetail templateId=$templateId recordId=$recordId completionMode=PUSH_ACTIVITY feedbackCode=$feedbackCode finishCode=$finishCode",
+            )
         }
         val errorCode = finishJo.optString("errorCode", finishJo.optString("resultCode", ""))
         val resultView = buildSesameRpcMessage(finishJo, finishRes)
@@ -6305,7 +6355,7 @@ class AntSesameCredit : ModelTask() {
             stopCurrentRound = isSesameTaskFlowInterrupted(finishJo),
             continueCurrentRoundOnFailure = failureType == TaskRpcFailureType.RETRYABLE_RPC ||
                 failureType == TaskRpcFailureType.BUSINESS_LIMIT,
-        ).copy(refreshAfterAction = true)
+        )
     }
 
     private fun submitSesameGameDuration(
@@ -6454,15 +6504,19 @@ class AntSesameCredit : ModelTask() {
         floatingBall: SesameFloatingBallContract,
         actionDetail: String,
     ): TaskFlowActionResult {
+        val p2e = isSesameP2eFloatingBallTask(task)
+        val externalPage = !p2e && GameCenterPlayRpcCall.describeTask(task).externalGameCenterUrl != null
         val feedbackPendingKey = sesameFloatingBallFeedbackPendingKey(task, floatingBall)
-        submitSesameFloatingBallFeedbackOnce(
-            task = task,
-            taskTitle = taskTitle,
-            spec = spec,
-            feedbackPendingKey = feedbackPendingKey,
-            taskIdentity = floatingBall.taskId,
-        )?.let { return it }
-        if (!isSesameP2eFloatingBallTask(task)) {
+        if (!externalPage) {
+            submitSesameFloatingBallFeedbackOnce(
+                task = task,
+                taskTitle = taskTitle,
+                spec = spec,
+                feedbackPendingKey = feedbackPendingKey,
+                taskIdentity = floatingBall.taskId,
+            )?.let { return it }
+        }
+        if (!p2e) {
             val passThrough = JSONObject()
                 .put("sceneId", floatingBall.sceneId)
                 .put("taskId", floatingBall.taskId)
@@ -6479,6 +6533,29 @@ class AntSesameCredit : ModelTask() {
                     raw = home.raw,
                     detail = actionDetail,
                 )
+            }
+            if (externalPage) {
+                // 频道首页的推荐列表和要求秒数都不是这条生活记录的实际游玩记录。
+                val templateId = task.optString("templateId").trim()
+                val recordId = task.optString("recordId").trim()
+                if (templateId.isBlank() || recordId.isBlank()) {
+                    return TaskFlowActionResult.defer(
+                        DeferredReason.PREREQUISITE_PENDING, "频道试玩尚未取得生活记录", detail = actionDetail,
+                    ).copy(submissionStarted = false)
+                }
+                val confirmation = confirmSesameLifeRecord(spec.version, templateId, recordId, queryTaskList = false)
+                if (confirmation.failureType != null) return confirmation.copy(submissionStarted = false)
+                if (confirmation.success) {
+                    spec.joinedRecordIds?.remove(templateId)
+                    return confirmation.copy(submissionStarted = false)
+                }
+                // 最近一条可能是别的任务。由所属列表统一刷新，不把只读查询登记为已提交的动作。
+                return TaskFlowActionResult.defer(
+                    DeferredReason.PREREQUISITE_PENDING,
+                    message = "频道试玩尚未完成",
+                    detail = actionDetail,
+                    refreshAfterAction = true,
+                ).copy(submissionStarted = false)
             }
             val games = GameCenterPlayRpcCall.queryExternalRecommendGames(floatingBall.sceneId, floatingBall.source)
             if (!games.accepted) {
@@ -6514,9 +6591,8 @@ class AntSesameCredit : ModelTask() {
                     detail = actionDetail,
                 )
             }
-            val playTime = (seconds.toLong() + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             val durationResult = submitSesameGameDuration(
-                GameCenterPlayRpcCall.Contract(gameAppId, playTime, floatingBall.source),
+                GameCenterPlayRpcCall.Contract(gameAppId, seconds, floatingBall.source),
                 taskTitle, spec, actionDetail,
             )
             if (durationResult != null) return durationResult
