@@ -15,6 +15,7 @@ import io.github.aoguai.sesameag.task.common.TaskFlowAction
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
 import io.github.aoguai.sesameag.task.common.TaskFlowAdapter
 import io.github.aoguai.sesameag.task.common.TaskFlowEngine
+import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
 import io.github.aoguai.sesameag.task.common.TaskFlowItem
 import io.github.aoguai.sesameag.task.common.TaskFlowPhase
 import io.github.aoguai.sesameag.task.common.TaskFlowSnapshot
@@ -22,7 +23,6 @@ import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
 import io.github.aoguai.sesameag.util.GameTask
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.ResChecker
-import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.util.maps.UserMap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -56,17 +56,6 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
         ) {
             val taskCode get() = "${code}_TASK"
         }
-
-        private enum class CompletionFlagCheck {
-            ACTIONABLE,
-            NO_ACTIONABLE,
-            UNKNOWN,
-        }
-
-        private data class SceneState(
-            val check: CompletionFlagCheck,
-            val fingerprint: String = "",
-        )
 
         // 扩展函数：简化 JSON 解析和检查
         private fun String.toJson(): JSONObject? = runCatching { JSONObject(this) }.getOrNull()
@@ -171,10 +160,10 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             val taskGroupList = response.optJSONArray("taskGroupInfoList") ?: return response
             val flattened = JSONArray()
             for (i in 0 until taskGroupList.length()) {
-                val group = taskGroupList.optJSONObject(i) ?: continue
-                val groupTaskList = group.optJSONArray("taskInfoList") ?: continue
+                val group = taskGroupList.optJSONObject(i) ?: return response
+                val groupTaskList = group.optJSONArray("taskInfoList") ?: return response
                 for (j in 0 until groupTaskList.length()) {
-                    groupTaskList.optJSONObject(j)?.let { flattened.put(it) }
+                    flattened.put(groupTaskList.opt(j))
                 }
             }
             if (flattened.length() > 0) {
@@ -196,11 +185,6 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
 
     private fun processScene(s: Scene) =
         runCatching {
-            if (Status.hasFlagToday(s.flag)) {
-                Log.forest("⏭️ ${s.name} 今日已完成，跳过")
-                return@runCatching
-            }
-
             Log.forest("👉 开始处理: ${s.name}")
 
             // 1. 检查活动有效期
@@ -225,53 +209,29 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
                 }
             }
 
-            // 2. 任务流和抽奖余额是独立闭环；仅统一离线中断可以阻止后续 RPC。
-            val seenStateFingerprints = mutableSetOf<String>()
+            // 入口余额和任务独立；只有实际抽奖后才需要再看是否解锁了任务。
+            val state = TaskFlowExecutionState()
+            val adapter = ChouChouLeTaskFlowAdapter(s)
+            var activity: JSONObject = enterResp
             while (true) {
-                val stateBefore = inspectSceneState(s)
-                if (stateBefore.check == CompletionFlagCheck.ACTIONABLE &&
-                    !seenStateFingerprints.add(stateBefore.fingerprint)
-                ) {
-                    Log.forest("${s.name} 抽抽乐状态未收敛，停止重复请求并保留后续重试")
+                val tasks = TaskFlowEngine(adapter, roundSleepMs = 425L, executionState = state).run()
+                if (tasks.interrupted) return@runCatching
+                if (tasks.actionAttempted) {
+                    activity = AntForestRpcCall.enterDrawActivityopengreen(s.id, s.code, SOURCE).toJson()
+                        ?.takeIf { it.check() } ?: return@runCatching
+                }
+                val balance = drawBalance(activity) ?: return@runCatching
+                if (balance == 0 && tasks.completed) {
+                    if (!Status.hasFlagToday(s.flag)) Status.setFlagToday(s.flag)
                     return@runCatching
                 }
-
-                val taskResult = TaskFlowEngine(ChouChouLeTaskFlowAdapter(s), roundSleepMs = 425L).run()
-                val lotteryHandled =
-                    if (taskResult.interrupted) {
-                        Log.forest("${s.name} 任务流因离线中断，跳过本轮抽奖")
-                        false
-                    } else {
-                        if (taskResult.stopped) {
-                            Log.forest("${s.name} 任务流停止但非离线，继续复核已确认抽奖余额")
-                        }
-                        processLottery(s)
-                    }
-
-                if (!lotteryHandled) {
-                    Log.forest("${s.name} 抽奖未完成，等待重试")
+                if (Status.hasFlagToday(s.flag)) Status.removeFlag(s.flag)
+                if (balance <= 0 || !processLottery(s, activity)) return@runCatching
+                activity = AntForestRpcCall.enterDrawActivityopengreen(s.id, s.code, SOURCE).toJson()
+                    ?.takeIf { it.check() } ?: return@runCatching
+                if (drawBalance(activity) != 0) {
+                    Log.forest("${s.name} 抽奖后未确认余额清零，停止本次抽奖")
                     return@runCatching
-                }
-
-                val sceneState = inspectSceneState(s)
-                when (sceneState.check) {
-                    CompletionFlagCheck.NO_ACTIONABLE -> {
-                        Status.setFlagToday(s.flag)
-                        return@runCatching
-                    }
-
-                    CompletionFlagCheck.UNKNOWN -> {
-                        Log.forest("${s.name} 抽奖后状态复核失败，保留后续重试")
-                        return@runCatching
-                    }
-
-                    CompletionFlagCheck.ACTIONABLE -> {
-                        if (sceneState.fingerprint in seenStateFingerprints) {
-                            Log.forest("${s.name} 抽抽乐状态未收敛，停止重复请求并保留后续重试")
-                            return@runCatching
-                        }
-                        Log.forest("${s.name} 抽奖后仍有可执行状态，重新进入任务流")
-                    }
                 }
             }
         }.onFailure { Log.printStackTrace(TAG, "${s.name} 处理异常", it) }
@@ -286,74 +246,6 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             .toJson()
             ?.let { normalizeTaskInfoList(it) }
 
-    private fun inspectSceneState(s: Scene): SceneState {
-        val resp = fetchFreshTaskList(s) ?: return SceneState(CompletionFlagCheck.UNKNOWN)
-        if (!resp.check()) return SceneState(CompletionFlagCheck.UNKNOWN)
-
-        val taskList = resp.optJSONArray("taskInfoList") ?: return SceneState(CompletionFlagCheck.UNKNOWN)
-        val stateParts = mutableListOf<String>()
-        var actionableTask = false
-        for (i in 0 until taskList.length()) {
-            val task = taskList.optJSONObject(i) ?: continue
-            val baseInfo = task.optJSONObject("taskBaseInfo") ?: continue
-            val taskType = baseInfo.optString("taskType")
-            if (taskType.isBlank()) continue
-            val taskStatus = baseInfo.optString("taskStatus").uppercase(Locale.ROOT)
-            if (taskStatus !in setOf(
-                    TaskStatus.TODO.name,
-                    TaskStatus.FINISHED.name,
-                    "COMPLETE",
-                    "WAIT_COMPLETE",
-                    "WAIT_RECEIVE",
-                    "TO_RECEIVE",
-                )
-            ) {
-                continue
-            }
-
-            val taskRights = task.optJSONObject("taskRights") ?: JSONObject()
-            val rightsTimes = taskRights.optInt("rightsTimes", 0)
-            val rightsTimesLimit = taskRights.optInt("rightsTimesLimit", 0)
-            stateParts += "$taskType:$taskStatus:$rightsTimes:$rightsTimesLimit"
-            val blacklistMatch = TaskBlacklist.findMatch(FOREST_BLACKLIST_MODULE, taskType)
-            if (blacklistMatch != null) {
-                Log.forest(
-                    "${s.name} 任务因黑名单跳过[sceneCode=${s.code} taskType=$taskType " +
-                        "status=$taskStatus progress=$rightsTimes/$rightsTimesLimit " +
-                        "blacklistSource=${blacklistMatch.first} blacklistEntry=${blacklistMatch.second}]",
-                )
-                continue
-            }
-            if (taskStatus in setOf("FINISHED", "COMPLETE", "WAIT_RECEIVE", "TO_RECEIVE") || isAutomatableDrawTask(baseInfo)) {
-                val bizInfo = baseInfo.optString("bizInfo").toJson() ?: JSONObject()
-                val taskName = extractTaskName(bizInfo, taskType)
-                Log.forest("${s.name} 发现待处理任务: $taskName [$taskStatus]")
-                actionableTask = true
-            }
-        }
-
-        val activityResponse = AntForestRpcCall.enterDrawActivityopengreen(s.id, s.code, SOURCE).toJson()
-        if (activityResponse == null) {
-            Log.error(TAG, "${s.name} 状态复核入口响应为空或非法")
-            return SceneState(CompletionFlagCheck.UNKNOWN)
-        }
-        if (!activityResponse.check()) {
-            Log.error(TAG, "${s.name} 状态复核入口响应失败")
-            return SceneState(CompletionFlagCheck.UNKNOWN)
-        }
-        val drawBalance = drawBalance(activityResponse)
-        if (drawBalance == null) {
-            Log.error(TAG, "${s.name} 状态复核缺少 drawAsset.blance")
-            return SceneState(CompletionFlagCheck.UNKNOWN)
-        }
-        stateParts += "drawBalance=$drawBalance"
-        val fingerprint = stateParts.sorted().joinToString("|")
-        return SceneState(
-            check = if (actionableTask || drawBalance > 0) CompletionFlagCheck.ACTIONABLE else CompletionFlagCheck.NO_ACTIONABLE,
-            fingerprint = fingerprint,
-        )
-    }
-
     private fun isStructuredGameTask(
         taskBaseInfo: JSONObject,
         bizInfo: JSONObject,
@@ -367,65 +259,19 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             it.optString("categorizationSecondLevel").equals("Game", ignoreCase = true)
         }
 
-    private fun isAutomatableDrawTask(taskBaseInfo: JSONObject): Boolean {
-        val taskStatus = taskBaseInfo.optString("taskStatus").uppercase(Locale.ROOT)
-        if (taskStatus !in setOf(TaskStatus.TODO.name, "WAIT_COMPLETE")) {
-            return false
-        }
-        if (taskBaseInfo.optString("taskType") == "FOREST_ACTIVITY_DRAW_GYL") {
-            return false
-        }
-        val bizInfo = taskBaseInfo.optString("bizInfo").toJson() ?: JSONObject()
-        val prodPlayParam = taskBaseInfo.optString("prodPlayParam").toJson() ?: JSONObject()
-        val exchangeTask = taskBaseInfo.optString("taskProdPlayType") == "EXCHANGE_ASSET" &&
-            bizInfo.optJSONObject("exchangeAssetsInfo") != null &&
-            prodPlayParam.optString("acwSceneCode") == "VITALITY_EXCHANGE_DRAW"
-        if (exchangeTask) {
-            return true
-        }
-        if (isStructuredGameTask(taskBaseInfo, bizInfo, prodPlayParam) &&
-            GameCenterPlayRpcCall.resolveContract(taskBaseInfo, bizInfo) != null
-        ) {
-            return true
-        }
-        if (taskBaseInfo.optString("taskProdPlayType") == "VISIT_FLOAT_BALL") {
-            return !isStructuredGameTask(taskBaseInfo, bizInfo, prodPlayParam)
-        }
-        if (bizInfo.has("autoCompleteTask") && !bizInfo.optBoolean("autoCompleteTask")) {
-            return false
-        }
-        if (taskBaseInfo.optString("taskMode") != "ACC_ANTIEP") {
-            return true
-        }
-        return prodPlayParam.optJSONObject("taskCategorization")
-            ?.optString("categorizationSecondLevel") != "Game"
-    }
-
     private fun drawBalance(response: JSONObject): Int? =
-        response.optJSONObject("drawAsset")
-            ?.takeIf { it.has("blance") }
-            ?.optInt("blance")
+        response.optJSONObject("drawAsset")?.optString("blance")?.toIntOrNull()?.takeIf { it >= 0 }
 
     /**
      * 执行抽奖逻辑
      */
-    private fun processLottery(s: Scene): Boolean {
+    private fun processLottery(s: Scene, enterResp: JSONObject): Boolean {
         val identity = RpcDailyCircuit.captureIdentity()
         val currentUid =
             UserMap.currentUid ?: run {
                 Log.error(TAG, "${s.name} 抽奖跳过: 当前会话 UID 缺失")
                 return false
             }
-        val enterResp = AntForestRpcCall.enterDrawActivityopengreen(s.id, s.code, SOURCE).toJson()
-        if (enterResp == null) {
-            Log.error(TAG, "${s.name} 抽奖入口响应为空或非法")
-            return false
-        }
-        if (!enterResp.check()) {
-            Log.error(TAG, "${s.name} 抽奖入口响应失败")
-            return false
-        }
-
         var balance = drawBalance(enterResp) ?: run {
             Log.error(TAG, "${s.name} 抽奖入口缺少 drawAsset.blance")
             return false
@@ -502,24 +348,6 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             }
         }
 
-        val refreshed = AntForestRpcCall.enterDrawActivityopengreen(s.id, s.code, SOURCE).toJson()
-        if (refreshed == null) {
-            Log.error(TAG, "${s.name} 抽奖后余额回查响应为空或非法")
-            return false
-        }
-        if (!refreshed.check()) {
-            Log.error(TAG, "${s.name} 抽奖后余额回查失败")
-            return false
-        }
-        val remainingBalance = drawBalance(refreshed)
-        if (remainingBalance == null) {
-            Log.error(TAG, "${s.name} 抽奖后余额回查缺少 drawAsset.blance")
-            return false
-        }
-        if (remainingBalance != 0) {
-            Log.error(TAG, "${s.name} 抽奖后余额未清零，剩余次数: $remainingBalance")
-            return false
-        }
         return true
     }
 
@@ -550,11 +378,23 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
     ) : TaskFlowAdapter {
         override val moduleName: String = FOREST_BLACKLIST_MODULE
         override val flowName: String = scene.name
+        override val stateScope = "${scene.code}#${scene.id}"
         override val continueCurrentRoundOnRetryableFailure: Boolean = true
 
         override fun query(): JSONObject = fetchFreshTaskList(scene) ?: JSONObject().put("success", false).put("message", "任务列表返回空")
 
         override fun isQuerySuccess(response: JSONObject): Boolean = response.check()
+
+        override fun isQueryComplete(response: JSONObject): Boolean {
+            val tasks = response.optJSONArray("taskInfoList") ?: return false
+            return tasks.length() > 0 && (0 until tasks.length()).all { index ->
+                val base = tasks.optJSONObject(index)?.optJSONObject("taskBaseInfo") ?: return@all false
+                base.optString("taskType").isNotBlank() && base.optString("sceneCode").isNotBlank() &&
+                    base.optString("taskStatus").isNotBlank()
+            }
+        }
+
+        override fun isUnresolvedWhenSkipped(item: TaskFlowItem): Boolean = mapPhase(item) != TaskFlowPhase.TERMINAL
 
         override fun extractItems(response: JSONObject): List<TaskFlowItem> {
             val taskList = response.optJSONArray("taskInfoList") ?: return emptyList()
@@ -660,6 +500,11 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             val descriptor = GameCenterPlayRpcCall.describeTask(taskBaseInfo, taskBizInfo(item), taskProdPlayParam(item))
             val playContract = forestGamePlayContract(item)
             val decision = GameCenterPlayRpcCall.resolveTaskAction(taskBaseInfo, taskBizInfo(item), taskProdPlayParam(item))
+            if (decision.action == GameCenterPlayRpcCall.TaskAction.EXTERNAL_BROWSE) {
+                return GameCenterPlayRpcCall.advanceExternalBrowseTask(
+                    "forestBrowse:${item.sceneCode}:${item.id}", taskBaseInfo, taskBizInfo(item), taskProdPlayParam(item),
+                )
+            }
             if (!isExchangeDrawTask(item) && playContract == null) {
                 if (decision.action == GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT) {
                     return kotlinx.coroutines.runBlocking {
@@ -759,18 +604,6 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             result: TaskFlowActionResult,
         ) {
             if (shouldSyncDrawAsset(item, action)) {
-                syncDrawAssetAfterTaskAward(scene)
-            }
-        }
-
-        override fun afterDeferred(
-            item: TaskFlowItem,
-            action: TaskFlowAction,
-            result: TaskFlowActionResult,
-        ) {
-            if (result.deferredReason == DeferredReason.STATE_CONFIRMATION &&
-                shouldSyncDrawAsset(item, action)
-            ) {
                 syncDrawAssetAfterTaskAward(scene)
             }
         }
@@ -925,7 +758,7 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             }
             val taskBaseInfo = taskBaseInfo(item) ?: return false
             val descriptor = GameCenterPlayRpcCall.describeTask(taskBaseInfo, taskBizInfo(item), taskProdPlayParam(item))
-            if (descriptor.isGameTask) return false
+            if (descriptor.isGameTask || descriptor.externalGameCenterUrl != null) return false
             if (taskBaseInfo.optString("taskProdPlayType") == "VISIT_FLOAT_BALL") {
                 return false
             }

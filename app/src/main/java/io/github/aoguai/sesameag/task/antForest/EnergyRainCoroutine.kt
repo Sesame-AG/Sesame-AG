@@ -9,6 +9,7 @@ import io.github.aoguai.sesameag.task.common.NonDurationGameTask
 import io.github.aoguai.sesameag.task.common.DeferredReason
 import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
 import io.github.aoguai.sesameag.util.GameTask
+import io.github.aoguai.sesameag.util.MiniGameVendorReporter
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.ResChecker
 import io.github.aoguai.sesameag.util.TaskBlacklist
@@ -213,19 +214,18 @@ object EnergyRainCoroutine {
 
                 if (chanceCardUser?.invoke(attemptedPropIds) == true) continue
 
-                if (canPlayGame && (isManual || !Status.hasFlagToday(StatusFlags.FLAG_FOREST_RAIN_GAME_TASK))) {
+                if (canPlayGame) {
                     when (checkAndDoEndGameTask(attemptedGameTaskKeys, gameTaskCloser)) {
                         TaskResult.SUCCESS, TaskResult.PROGRESSED -> {
                             randomDelay(1500, 2500)
                             continue
                         }
                         TaskResult.ALREADY_DONE -> {
-                            if (!isManual) {
+                            if (!isManual && !Status.hasFlagToday(StatusFlags.FLAG_FOREST_RAIN_GAME_TASK)) {
                                 Status.setFlagToday(StatusFlags.FLAG_FOREST_RAIN_GAME_TASK)
-                                continue
                             }
                         }
-                        TaskResult.RETRY_LATER -> Log.error(TAG, "能量雨任务查询失败，结束本轮机会任务处理")
+                        TaskResult.RETRY_LATER -> Log.error(TAG, "能量雨任务暂时失败，结束本轮机会任务处理")
                         TaskResult.UNKNOWN_FAILURE -> Log.error(TAG, "能量雨任务执行失败，已结束对应机会任务及关联驱动")
                         TaskResult.NOT_FOUND -> Unit
                     }
@@ -304,7 +304,7 @@ object EnergyRainCoroutine {
         STOPPED,
         CONFIRMED_DONE,
         PROGRESSED,
-        EXECUTED_NO_PROGRESS,
+        NO_PROGRESS,
         ALREADY_DONE,
         RETRYABLE_FAILED,
         NON_RETRYABLE_FAILED,
@@ -321,8 +321,11 @@ object EnergyRainCoroutine {
         val taskRequire: Int,
         val rawTask: JSONObject,
     ) {
+        val stageKey: String
+            get() = listOf(sceneCode, taskType, appId.orEmpty(), taskProgress, taskRequire).joinToString("#")
+
         val attemptKey: String
-            get() = listOf(sceneCode, taskType, appId.orEmpty(), taskStatus, taskProgress, taskRequire).joinToString("#")
+            get() = if (taskStatus in ENERGY_RAIN_REWARD_READY_STATUSES) "receive#$stageKey" else "drive#$stageKey"
     }
 
     /**
@@ -346,50 +349,75 @@ object EnergyRainCoroutine {
                 return TaskResult.NOT_FOUND
             }
             val candidates = buildEnergyRainGameTaskCandidates(list)
-            var failed = false
-            for (candidate in candidates.filter { it.taskStatus in ENERGY_RAIN_ACTIONABLE_STATUSES }) {
-                val failedTasks = TaskBlacklist.getBlacklist(FOREST_TASK_BLACKLIST_MODULE)
-                if (candidate.taskType in failedTasks ||
-                    ENERGY_RAIN_DRIVE_TASK_MAPPING[candidate.taskType]?.let(failedTasks::contains) == true
-                ) continue
+            val failedTasks = TaskBlacklist.getBlacklist(FOREST_TASK_BLACKLIST_MODULE)
+            var result = TaskResult.NOT_FOUND
+            val actionable = candidates.filter { it.taskStatus in ENERGY_RAIN_ACTIONABLE_STATUSES }
+                .sortedByDescending { it.taskStatus in ENERGY_RAIN_REWARD_READY_STATUSES }
+            for (candidate in actionable) {
+                val initialize = candidate.taskStatus == "NOT_TRIGGER" && response.optBoolean("needInitTask", false)
+                val initKey = "init#${candidate.stageKey}"
+                if (initialize && (initKey in failedTasks || initKey in attemptedGameTaskKeys)) continue
+                if (candidate.attemptKey in failedTasks || candidate.attemptKey in attemptedGameTaskKeys) continue
                 if (candidate.taskStatus !in ENERGY_RAIN_REWARD_READY_STATUSES &&
                     TaskBlacklist.isTaskInBlacklist(FOREST_TASK_BLACKLIST_MODULE, candidate.taskType)
                 ) {
                     Log.forest("能量雨任务[${candidate.taskTitle}][${candidate.taskType}]按森林黑名单跳过，不标记完成")
                     continue
                 }
-                if (candidate.attemptKey in attemptedGameTaskKeys) continue
                 val (home, failure) = queryEnergyRainGameHome("执行前")
                 if (home == null) {
                     return if (failure == EnergyRainGameExecutionResult.RETRYABLE_FAILED) TaskResult.RETRY_LATER else TaskResult.UNKNOWN_FAILURE
                 }
                 if (home.optBoolean("canPlayToday", false)) return TaskResult.PROGRESSED
+                if (candidate.taskStatus !in ENERGY_RAIN_REWARD_READY_STATUSES) syncEnergyRainEndContext(home)
+                if (initialize) {
+                    attemptedGameTaskKeys.add(initKey)
+                    val init = JSONObject(AntForestRpcCall.initTask(candidate.taskType))
+                    if (!ResChecker.checkRes(TAG, init)) {
+                        val initFailure = classifyEnergyRainRpcFailure(init)
+                        if (initFailure != EnergyRainGameExecutionResult.ALREADY_DONE) {
+                            if (initFailure == EnergyRainGameExecutionResult.NON_RETRYABLE_FAILED) {
+                                TaskBlacklist.addToBlacklist(FOREST_TASK_BLACKLIST_MODULE, initKey, candidate.taskTitle)
+                            }
+                            Log.error(TAG, "初始化能量雨任务失败[${candidate.taskType}] raw=$init")
+                            result = TaskResult.UNKNOWN_FAILURE
+                            continue
+                        }
+                    }
+                    randomDelay(800, 1500)
+                }
                 attemptedGameTaskKeys.add(candidate.attemptKey)
-                when (executeEnergyRainGameTask(candidate, response.optBoolean("needInitTask", false), home, gameTaskCloser)) {
+                when (executeEnergyRainGameTask(candidate, home, gameTaskCloser)) {
                     EnergyRainGameExecutionResult.CONFIRMED_DONE,
                     EnergyRainGameExecutionResult.ALREADY_DONE -> return TaskResult.SUCCESS
                     EnergyRainGameExecutionResult.PROGRESSED -> return TaskResult.PROGRESSED
                     EnergyRainGameExecutionResult.STOPPED -> return TaskResult.UNKNOWN_FAILURE
-                    else -> {
-                        failed = true
-                        TaskBlacklist.addToBlacklist(FOREST_TASK_BLACKLIST_MODULE, candidate.taskType, candidate.taskTitle)
-                        ENERGY_RAIN_DRIVE_TASK_MAPPING[candidate.taskType]?.let { driveTaskType ->
-                            TaskBlacklist.addToBlacklist(FOREST_TASK_BLACKLIST_MODULE, driveTaskType, candidate.taskTitle)
-                        }
-                        Log.error(TAG, "能量雨任务[${candidate.taskTitle}][${candidate.taskType}]执行失败，当日停止该机会任务及关联驱动，继续其他独立候选")
+                    EnergyRainGameExecutionResult.NO_PROGRESS -> {
+                        if (result == TaskResult.NOT_FOUND) result = TaskResult.RETRY_LATER
+                        Log.forest("能量雨任务[${candidate.taskTitle}][${candidate.taskType}]本轮未确认进展，不重复提交")
                     }
+                    EnergyRainGameExecutionResult.RETRYABLE_FAILED -> {
+                        if (result == TaskResult.NOT_FOUND) result = TaskResult.RETRY_LATER
+                        Log.error(TAG, "能量雨任务[${candidate.taskTitle}][${candidate.taskType}]暂时失败，本轮不再提交")
+                    }
+                    EnergyRainGameExecutionResult.NON_RETRYABLE_FAILED -> {
+                        result = TaskResult.UNKNOWN_FAILURE
+                        TaskBlacklist.addToBlacklist(FOREST_TASK_BLACKLIST_MODULE, candidate.attemptKey, candidate.taskTitle)
+                        Log.error(TAG, "能量雨任务[${candidate.taskTitle}][${candidate.taskType}]当日停止当前动作，继续其他独立候选")
+                    }
+                    EnergyRainGameExecutionResult.UNKNOWN_FAILURE -> result = TaskResult.UNKNOWN_FAILURE
                 }
             }
-            if (candidates.isNotEmpty() && candidates.all { it.taskStatus in ENERGY_RAIN_TERMINAL_STATUSES }) {
+            if (candidates.size == list.length() && candidates.all { it.taskStatus in ENERGY_RAIN_TERMINAL_STATUSES }) {
                 return TaskResult.ALREADY_DONE
             }
-            return if (failed) TaskResult.UNKNOWN_FAILURE else TaskResult.NOT_FOUND
+            return result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             if (e is InterruptedException) throw e
             Log.printStackTrace(TAG, "检查能量雨任务异常", e)
-            return TaskResult.UNKNOWN_FAILURE
+            return if (e is java.io.IOException) TaskResult.RETRY_LATER else TaskResult.UNKNOWN_FAILURE
         }
     }
 
@@ -464,7 +492,6 @@ object EnergyRainCoroutine {
 
     private suspend fun executeEnergyRainGameTask(
         candidate: EnergyRainGameTaskCandidate,
-        needInitTask: Boolean,
         home: JSONObject,
         gameTaskCloser: EnergyRainGameDriveCloser?,
     ): EnergyRainGameExecutionResult {
@@ -478,16 +505,6 @@ object EnergyRainCoroutine {
                     if (failure != EnergyRainGameExecutionResult.ALREADY_DONE) return failure
                 }
             } else {
-                syncEnergyRainEndContext(home)
-                if (candidate.taskStatus == "NOT_TRIGGER" && needInitTask) {
-                    val init = JSONObject(AntForestRpcCall.initTask(candidate.taskType))
-                    if (!ResChecker.checkRes(TAG, init)) {
-                        val failure = classifyEnergyRainRpcFailure(init)
-                        Log.error(TAG, "初始化能量雨任务失败[${candidate.taskType}] raw=$init")
-                        if (failure != EnergyRainGameExecutionResult.ALREADY_DONE) return failure
-                    }
-                    randomDelay(800, 1500)
-                }
                 candidate.appId?.takeIf { it.isNotBlank() }?.let { appId ->
                     val click = JSONObject(AntForestRpcCall.clickEnergyRainGame(appId))
                     if (!ResChecker.checkRes(TAG, click)) {
@@ -560,8 +577,9 @@ object EnergyRainCoroutine {
                                                         confirmedResult = EnergyRainGameExecutionResult.CONFIRMED_DONE
                                                         true
                                                     }
-                                                    same?.taskStatus in ENERGY_RAIN_REWARD_READY_STATUSES ||
-                                                        same != null && same.taskRequire > 0 && same.taskProgress >= same.taskRequire ||
+                                    same?.taskStatus in ENERGY_RAIN_REWARD_READY_STATUSES ||
+                                        same != null && (same.taskProgress > candidate.taskProgress ||
+                                            same.taskRequire > 0 && same.taskProgress >= same.taskRequire) ||
                                                         !home.optBoolean("canPlayToday") && latestHome.optBoolean("canPlayToday") -> {
                                                         confirmedResult = EnergyRainGameExecutionResult.PROGRESSED
                                                         true
@@ -578,11 +596,17 @@ object EnergyRainCoroutine {
                                     },
                                 )
                                 if (report.stopCurrentRound) return EnergyRainGameExecutionResult.STOPPED
+                                if (report.deferredReason == DeferredReason.NO_PROGRESS_COOLDOWN) {
+                                    return EnergyRainGameExecutionResult.NO_PROGRESS
+                                }
                                 if (!report.success && report.deferredReason != DeferredReason.STATE_CONFIRMATION) {
                                     Log.error(TAG, "能量雨游戏上报未完成[${candidate.taskType}] rpc=${report.rpc} code=${report.code} msg=${report.message} detail=${report.detail} raw=${report.raw}")
                                     val failure = when (report.failureType) {
                                         TaskRpcFailureType.RETRYABLE_RPC -> EnergyRainGameExecutionResult.RETRYABLE_FAILED
-                                        TaskRpcFailureType.BUSINESS_LIMIT, TaskRpcFailureType.NON_RETRYABLE_INVALID,
+                                        TaskRpcFailureType.BUSINESS_LIMIT -> if (report.code == MiniGameVendorReporter.ROLE_CONTEXT_MISSING) {
+                                            EnergyRainGameExecutionResult.RETRYABLE_FAILED
+                                        } else EnergyRainGameExecutionResult.NON_RETRYABLE_FAILED
+                                        TaskRpcFailureType.NON_RETRYABLE_INVALID,
                                         TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE -> EnergyRainGameExecutionResult.NON_RETRYABLE_FAILED
                                         else -> EnergyRainGameExecutionResult.UNKNOWN_FAILURE
                                     }
@@ -600,7 +624,8 @@ object EnergyRainCoroutine {
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException || e is InterruptedException) throw e
                     Log.printStackTrace(TAG, "能量雨任务动作异常[${candidate.taskType}]，停止对应机会任务及关联驱动", e)
-                    return EnergyRainGameExecutionResult.UNKNOWN_FAILURE
+                    return if (e is java.io.IOException) EnergyRainGameExecutionResult.RETRYABLE_FAILED
+                    else EnergyRainGameExecutionResult.UNKNOWN_FAILURE
                 }
                 val drive = closeMappedEnergyRainDriveTask(candidate, gameTaskCloser)
                 when (drive.status) {
@@ -625,7 +650,7 @@ object EnergyRainCoroutine {
             }
             val result = verifyEnergyRainGameTask(candidate, verify)
             when {
-                result != EnergyRainGameExecutionResult.EXECUTED_NO_PROGRESS -> result
+                result != EnergyRainGameExecutionResult.NO_PROGRESS -> result
                 latestHome.optBoolean("canPlayToday", false) -> EnergyRainGameExecutionResult.PROGRESSED
                 else -> result
             }
@@ -634,7 +659,8 @@ object EnergyRainCoroutine {
         } catch (e: Exception) {
             if (e is InterruptedException) throw e
             Log.printStackTrace(TAG, "执行能量雨任务异常[${candidate.taskType}]", e)
-            EnergyRainGameExecutionResult.UNKNOWN_FAILURE
+            if (e is java.io.IOException) EnergyRainGameExecutionResult.RETRYABLE_FAILED
+            else EnergyRainGameExecutionResult.UNKNOWN_FAILURE
         }
     }
 
@@ -658,7 +684,8 @@ object EnergyRainCoroutine {
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException || e is InterruptedException) throw e
             Log.error(TAG, "能量雨游戏任务[$phase]查询机会异常: ${e.message}")
-            null to EnergyRainGameExecutionResult.UNKNOWN_FAILURE
+            null to if (e is java.io.IOException) EnergyRainGameExecutionResult.RETRYABLE_FAILED
+                else EnergyRainGameExecutionResult.UNKNOWN_FAILURE
         }
 
     private fun syncEnergyRainEndContext(homeResponse: JSONObject) {
@@ -773,23 +800,26 @@ object EnergyRainCoroutine {
         verifyResponse: JSONObject,
     ): EnergyRainGameExecutionResult {
         val list = verifyResponse.optJSONObject("energyRainEndGameGroupTask")?.optJSONArray("taskInfoList")
-            ?: return EnergyRainGameExecutionResult.EXECUTED_NO_PROGRESS
+            ?: return EnergyRainGameExecutionResult.NO_PROGRESS
         val sameTask = buildEnergyRainGameTaskCandidates(list).firstOrNull { isSameEnergyRainGameTask(candidate, it) }
-            ?: return EnergyRainGameExecutionResult.EXECUTED_NO_PROGRESS
+            ?: return EnergyRainGameExecutionResult.NO_PROGRESS
         if (sameTask.taskStatus in ENERGY_RAIN_TERMINAL_STATUSES) return EnergyRainGameExecutionResult.CONFIRMED_DONE
         return if (hasEnergyRainTaskProgressed(candidate, sameTask)) EnergyRainGameExecutionResult.PROGRESSED
-        else EnergyRainGameExecutionResult.EXECUTED_NO_PROGRESS
+        else EnergyRainGameExecutionResult.NO_PROGRESS
     }
 
     private fun isSameEnergyRainGameTask(
         expected: EnergyRainGameTaskCandidate,
         actual: EnergyRainGameTaskCandidate,
-    ): Boolean = expected.sceneCode == actual.sceneCode && expected.taskType == actual.taskType
+    ): Boolean = expected.sceneCode == actual.sceneCode && expected.taskType == actual.taskType &&
+        (expected.appId.isNullOrBlank() || expected.appId == actual.appId)
 
     private fun hasEnergyRainTaskProgressed(
         before: EnergyRainGameTaskCandidate,
         after: EnergyRainGameTaskCandidate,
-    ): Boolean = before.taskStatus != after.taskStatus || after.taskProgress > before.taskProgress
+    ): Boolean = after.taskProgress > before.taskProgress ||
+        before.taskStatus !in ENERGY_RAIN_REWARD_READY_STATUSES && after.taskStatus in ENERGY_RAIN_REWARD_READY_STATUSES ||
+        before.taskStatus == "NOT_TRIGGER" && after.taskStatus == "TODO"
 
     private fun isConfiguredEnergyRainGrantTarget(userId: String?): Boolean =
         AntForest.giveEnergyRainList?.containsConfigured(userId) == true
@@ -817,7 +847,7 @@ object EnergyRainCoroutine {
             "400000030", "400000008", "B000000008" -> EnergyRainGameExecutionResult.ALREADY_DONE
             "20020012", "TASK_ID_INVALID", "ILLEGAL_ARGUMENT", "PROMISE_TEMPLATE_NOT_EXIST",
             "400000040", "CAMP_TRIGGER_ERROR" -> EnergyRainGameExecutionResult.NON_RETRYABLE_FAILED
-            "3000", "REMOTE_INVOKE_EXCEPTION", "OP_REPEAT_CHECK" -> EnergyRainGameExecutionResult.RETRYABLE_FAILED
+            "429", "3000", "REMOTE_INVOKE_EXCEPTION", "OP_REPEAT_CHECK" -> EnergyRainGameExecutionResult.RETRYABLE_FAILED
             else -> if (isEnergyRainFailureMarkedRetryable(response)) EnergyRainGameExecutionResult.RETRYABLE_FAILED
                 else EnergyRainGameExecutionResult.UNKNOWN_FAILURE
         }

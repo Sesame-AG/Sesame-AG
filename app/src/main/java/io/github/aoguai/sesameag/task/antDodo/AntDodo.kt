@@ -172,19 +172,22 @@ class AntDodo : ModelTask() {
             val executionState = TaskFlowExecutionState()
             taskListRefreshNeeded = false
             receiveTaskAward(executionState)
-            collect()
+            val newCards = mutableListOf<JSONObject>()
+            collect(newCards)
             if (scratchCard?.value == true) {
                 try {
                     val home = JSONObject(AntDodoRpcCall.homePage())
                     if (ResChecker.checkRes(TAG, home)) {
                         val collections = home.optJSONObject("data")?.optJSONArray("curCollection")
                         for (i in 0 until (collections?.length() ?: 0)) {
-                            collections?.optJSONObject(i)?.let { scratchAnimalCards(it) }
+                            collections?.optJSONObject(i)?.let { newCards.add(it) }
                         }
                     }
                 } catch (t: Throwable) {
+                    if (t is CancellationException || t is InterruptedException) throw t
                     Log.printStackTrace(TAG, "神奇物种待刮卡查询失败：", t)
                 }
+                scratchNewCards(newCards)
             }
             if (collectToFriend?.value == true) {
                 if (hasPendingCollectToFriendSchedule()) {
@@ -214,7 +217,7 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun collect() {
+    private fun collect(newCards: MutableList<JSONObject>) {
         if (TaskBlacklist.isTaskInBlacklist(TASK_BLACKLIST_MODULE, "dailyCollect")) return
         if (Status.hasFlagToday(StatusFlags.FLAG_ANTDODO_DAILY_COLLECT_DONE)) {
             Log.dodo("神奇物种卡片今日已收集，跳过重复查询")
@@ -233,7 +236,7 @@ class AntDodo : ModelTask() {
                     Status.setFlagToday(StatusFlags.FLAG_ANTDODO_DAILY_COLLECT_DONE)
                     Log.dodo("神奇物种卡片今日收集完成！")
                 } else {
-                    if (collectAnimalCard()) {
+                    if (collectAnimalCard(newCards)) {
                         confirmDailyCollectDone()
                     }
                 }
@@ -278,7 +281,41 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun scratchAnimalCards(collection: JSONObject): Boolean {
+    private fun scratchNewCards(collections: List<JSONObject>) {
+        if (scratchCard?.value != true) return
+        val books = mutableMapOf<String, JSONArray>()
+        // 抽卡回执和首页可能包含同一实例。先合并这一批，再为缺状态的图鉴各查一次。
+        val grouped = collections.groupBy {
+            val animal = it.optJSONObject("animal")
+            animal?.optString("bookId") to animal?.optString("animalId")
+        }
+        for (group in grouped.values) {
+            if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) return
+            val cards = linkedMapOf<String, JSONObject>()
+            for (collection in group) {
+                val list = collection.optJSONObject("collectDetail")?.optJSONArray("cardList") ?: continue
+                for (i in 0 until list.length()) {
+                    val card = list.optJSONObject(i) ?: continue
+                    val id = card.optString("cardInstanceId")
+                    if (id.isBlank()) continue
+                    val old = cards[id]
+                    if (old == null || old.opt("scratched") != true &&
+                        (card.opt("scratched") == true || card.opt("scratchable") == false ||
+                            card.opt("scratchable") == true && card.opt("scratched") == false)
+                    ) cards[id] = card
+                }
+            }
+            if (cards.isEmpty()) continue
+            val merged = JSONObject().put("animal", group.last().optJSONObject("animal"))
+                .put("collectDetail", JSONObject().put("cardList", JSONArray(cards.values)))
+            scratchAnimalCards(merged, books)
+        }
+    }
+
+    private fun scratchAnimalCards(
+        collection: JSONObject,
+        books: MutableMap<String, JSONArray> = mutableMapOf(),
+    ): Boolean {
         if (scratchCard?.value != true) return true
         val attemptedKeys = linkedSetOf<String>()
         return try {
@@ -295,43 +332,57 @@ class AntDodo : ModelTask() {
             val pendingKey = "antDodoScratchPending"
             val rewards = store.getOrCreate<MutableMap<String, Int>>(pendingKey)
             val prefix = "$animalId:"
-            var currentCards = (0 until cards.length()).mapNotNull { cards.optJSONObject(it) }
-                .filter { !rewards.containsKey(prefix + it.optString("cardInstanceId")) }
-            if (currentCards.any { !it.optBoolean("scratched") &&
-                    (!it.has("scratchable") || it.optBoolean("scratchable") && !it.has("scratched")) }) {
-                val instanceIds = currentCards.map { it.optString("cardInstanceId") }.toSet()
-                val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
-                if (!ResChecker.checkRes(TAG, "神奇物种新卡状态查询失败：", refreshed)) return false
-                val collections = refreshed.optJSONObject("data")?.optJSONArray("animalForUserList")
-                val detail = (0 until (collections?.length() ?: 0)).mapNotNull { collections?.optJSONObject(it) }
-                    .firstOrNull { it.optJSONObject("animal")?.optString("animalId") == animalId }
-                    ?.optJSONObject("collectDetail")
-                val refreshedCards = detail?.optJSONArray("cardList")
-                val resolved = (0 until (refreshedCards?.length() ?: 0)).mapNotNull { refreshedCards?.optJSONObject(it) }
-                if (instanceIds.any { id -> id.isBlank() || resolved.none { it.optString("cardInstanceId") == id } } ||
-                    resolved.any { !it.optBoolean("scratched") &&
-                        (!it.has("scratchable") || it.optBoolean("scratchable") && !it.has("scratched")) }
-                ) {
-                    Log.error(TAG, "神奇物种新卡状态尚未完整返回，保留卡片：$animalId")
-                    return false
+            val currentCards = (0 until cards.length()).mapNotNull { cards.optJSONObject(it) }
+                .filterNot { rewards.containsKey(prefix + it.optString("cardInstanceId")) }
+                .distinctBy { it.optString("cardInstanceId") }
+            fun incomplete(card: JSONObject): Boolean =
+                card.opt("scratched") != true && card.opt("scratchable") != false &&
+                    (card.opt("scratchable") != true || card.opt("scratched") != false)
+
+            val byInstance = if (currentCards.any { incomplete(it) && it.optString("cardInstanceId").isNotBlank() }) {
+                val animals = books.getOrPut(bookId) {
+                    try {
+                        val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
+                        if (ResChecker.checkRes(TAG, "神奇物种新卡状态查询失败：", refreshed)) {
+                            refreshed.optJSONObject("data")?.optJSONArray("animalForUserList") ?: JSONArray()
+                        } else JSONArray()
+                    } catch (t: Throwable) {
+                        if (t is CancellationException || t is InterruptedException) throw t
+                        Log.printStackTrace(TAG, "神奇物种新卡状态查询异常：", t)
+                        JSONArray()
+                    }
                 }
-                collection.put("collectDetail", detail)
-                currentCards = resolved
+                if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) return false
+                val resolved = (0 until animals.length()).asSequence().mapNotNull { animals.optJSONObject(it) }
+                    .firstOrNull { it.optJSONObject("animal")?.optString("animalId") == animalId }
+                    ?.optJSONObject("collectDetail")?.optJSONArray("cardList")
+                (0 until (resolved?.length() ?: 0)).mapNotNull { resolved?.optJSONObject(it) }
+                    .associateBy { it.optString("cardInstanceId") }
+            } else emptyMap()
+
+            var allKnown = true
+            val pending = currentCards.mapNotNull { original ->
+                val id = original.optString("cardInstanceId")
+                val card = if (incomplete(original)) byInstance[id] ?: original else original
+                when {
+                    card.opt("scratched") == true || card.opt("scratchable") == false -> null
+                    id.isBlank() || incomplete(card) -> {
+                        allKnown = false
+                        null
+                    }
+                    else -> card
+                }
             }
-            val pending = currentCards.filter {
-                it.optBoolean("scratchable") && !it.optBoolean("scratched") &&
-                    !rewards.containsKey(prefix + it.optString("cardInstanceId"))
-            }
-            if (pending.isEmpty()) return rewards.keys.none { it.startsWith(prefix) }
+            if (!allKnown) Log.dodo("神奇物种🦕[保留状态不完整的卡片]#$animalId")
+            if (pending.isEmpty()) return allKnown && rewards.keys.none { it.startsWith(prefix) }
             for (card in pending) {
                 if (Thread.currentThread().isInterrupted) return false
-                val instanceId = card.optString("cardInstanceId")
-                if (instanceId.isBlank()) {
-                    Log.error(TAG, "神奇物种刮卡缺少卡片实例：$animalId")
-                    return false
-                }
+                val instanceId = card.getString("cardInstanceId")
                 val key = prefix + instanceId
-                if (TaskBlacklist.isTaskInBlacklist(TASK_BLACKLIST_MODULE, "scratch:$key")) continue
+                if (TaskBlacklist.isTaskInBlacklist(TASK_BLACKLIST_MODULE, "scratch:$key")) {
+                    allKnown = false
+                    continue
+                }
                 attemptedKeys.add(key)
                 rewards[key] = -1
                 store.put(pendingKey, rewards, requirePersistence = true)
@@ -360,7 +411,7 @@ class AntDodo : ModelTask() {
                 store.put(pendingKey, rewards)
             }
             if (attemptedKeys.isEmpty()) return false
-            if (rewards.keys.none { it.startsWith(prefix) }) return true
+            if (rewards.keys.none { it.startsWith(prefix) }) return allKnown
             val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
             if (!ResChecker.checkRes(TAG, "神奇物种刮卡状态查询失败：", refreshed)) {
                 if (!ApplicationHookConstants.isOffline()) {
@@ -394,8 +445,8 @@ class AntDodo : ModelTask() {
                 if (attemptedKeys.any { rewards.containsKey(it) }) TaskExecutionReport.current()?.recordException()
                 return false
             }
-            collection.put("collectDetail", detail)
-            true
+            if (allKnown) collection.put("collectDetail", detail)
+            allKnown
         } catch (t: Throwable) {
             if (t is CancellationException || t is InterruptedException) throw t
             if (!ApplicationHookConstants.isOffline()) {
@@ -447,7 +498,7 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun collectAnimalCard(): Boolean {
+    private fun collectAnimalCard(newCards: MutableList<JSONObject>): Boolean {
         if (TaskBlacklist.isTaskInBlacklist(TASK_BLACKLIST_MODULE, "dailyCollect")) return false
         return try {
             val homeResponse = AntDodoRpcCall.homePage()
@@ -513,7 +564,7 @@ class AntDodo : ModelTask() {
                             val ecosystem = animal?.optString("ecosystem", "未知生态") ?: "未知生态"
                             val name = animal?.optString("name", "未知物种") ?: "未知物种"
                             Log.dodo("神奇物种🦕[$ecosystem]#$name")
-                            scratchAnimalCards(data)
+                        if (scratchCard?.value == true) newCards.add(data)
                         } else {
                             Log.runtime(TAG, jo.getString("resultDesc"))
                             TaskBlacklist.addToBlacklist(TASK_BLACKLIST_MODULE, "dailyCollect", "每日抽卡")
@@ -884,12 +935,13 @@ class AntDodo : ModelTask() {
     }
 
     private fun propList(allowReplenish: Boolean = true) {
+        val newCards = mutableListOf<JSONObject>()
         try {
             th@ while (!Thread.currentThread().isInterrupted) {
                 val response = AntDodoRpcCall.propList()
                 if (response.isNullOrEmpty()) {
                     Log.runtime(TAG, "propList返回空")
-                    return
+                    break@th
                 }
                 val jo = JSONObject(response)
                 if (ResChecker.checkRes(TAG, jo)) {
@@ -901,10 +953,10 @@ class AntDodo : ModelTask() {
                                 friendMissing = true
                             )
                         ) {
-                            return
+                            break@th
                         }
                         Log.dodo("神奇物种道具跳过：未找到可使用的道具")
-                        return
+                        break@th
                     }
                     var hasHistoryProp = false
                     var hasFriendProp = false
@@ -964,7 +1016,7 @@ class AntDodo : ModelTask() {
                         } else {
                             Log.dodo("使用道具🎭[$propName]")
                         }
-                        useResult?.let { scratchAnimalCards(it) }
+                    if (useResult != null && scratchCard?.value == true) newCards.add(useResult)
                         logPropRefreshState(propType, propName, consumeTarget, animal)
                         continue@th
                     }
@@ -974,15 +1026,17 @@ class AntDodo : ModelTask() {
                             friendMissing = !hasFriendProp
                         )
                     ) {
-                        return
+                        break@th
                     }
                 }
                 break
             }
         } catch (th: Throwable) {
+            if (th is CancellationException || th is InterruptedException) throw th
             Log.runtime(TAG, "AntDodo PropList err:")
             Log.printStackTrace(TAG, th)
         }
+        scratchNewCards(newCards)
     }
 
     private fun replenishDodoPropIfMissing(
@@ -1383,14 +1437,15 @@ class AntDodo : ModelTask() {
             }
             val jo = JSONObject(response)
             if (ResChecker.checkRes(TAG, jo)) {
-                val animalForUserList = jo.getJSONObject("data").optJSONArray("animalForUserList")
-                for (i in 0 until (animalForUserList?.length() ?: 0)) {
-                    val animalForUser = animalForUserList!!.getJSONObject(i)
+                val animalForUserList = jo.getJSONObject("data").optJSONArray("animalForUserList") ?: return
+                val books = mutableMapOf(bookId to animalForUserList)
+                for (i in 0 until animalForUserList.length()) {
+                    val animalForUser = animalForUserList.getJSONObject(i)
                     val count = animalForUser.optJSONObject("collectDetail")?.optInt("count", 0) ?: 0
                     if (count <= 1) {
                         continue
                     }
-                    if (!scratchAnimalCards(animalForUser)) continue
+                    if (!scratchAnimalCards(animalForUser, books)) continue
                     val animal = animalForUser.getJSONObject("animal")
                     for (j in 1 until count) {
                         sendCard(animal, targetUser)
@@ -2137,9 +2192,12 @@ class AntDodo : ModelTask() {
             val book = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
             if (!ResChecker.checkRes(TAG, "合成前卡片查询失败：", book)) return false
             val collections = book.getJSONObject("data").getJSONArray("animalForUserList")
+            var allKnown = true
+            val books = mutableMapOf(bookId to collections)
             for (i in 0 until collections.length()) {
-                if (!scratchAnimalCards(collections.getJSONObject(i))) return false
+                if (!scratchAnimalCards(collections.getJSONObject(i), books)) allKnown = false
             }
+            if (!allKnown) return false
         }
         val medalResponse = AntDodoRpcCall.generateBookMedal(bookId)
         if (medalResponse.isNullOrEmpty()) {

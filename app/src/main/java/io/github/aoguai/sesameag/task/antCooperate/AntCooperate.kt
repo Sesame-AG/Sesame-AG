@@ -121,7 +121,7 @@ class AntCooperate : ModelTask() {
                 teamCooperateWater()
             }
             // 3. 普通合种/召唤队友浇水
-            val enableCooperateWater = cooperateWater.value == true
+            var enableCooperateWater = cooperateWater.value == true
             val enableCooperateBeckon = cooperateSendCooperateBeckon.value == true
             if (enableCooperateWater || enableCooperateBeckon) {
                 val queryUserCooperatePlantList = JSONObject(AntCooperateRpcCall.queryUserCooperatePlantList())
@@ -210,18 +210,36 @@ class AntCooperate : ModelTask() {
 
                         Log.forest("[$name] 结算: 计划 $planToWater, 剩余限额 $waterDayLimit, 背包 $userCurrentEnergy -> 实际: $actualWater")
 
-                        if (actualWater > 0) {
-                            if (cooperateWater(cooperationId, actualWater, name)) {
-                                // Only confirmed writes affect later plants in this same snapshot.
-                                userCurrentEnergy -= actualWater
-                            }
-                        } else {
+                        if (actualWater <= 0) {
                             Log.forest("合种[$name]没有可执行的浇水额度")
+                            continue
+                        }
+                        try {
+                            val jo = JSONObject(AntCooperateRpcCall.cooperateWater(UserMap.currentUid, cooperationId, actualWater))
+                            if (jo.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
+                                enableCooperateWater = false
+                                Log.error(TAG, "合种浇水受限，停止本轮后续浇水")
+                            } else if (ResChecker.checkRes(TAG, jo)) {
+                                userCurrentEnergy -= actualWater
+                                Status.cooperateWaterToday(UserMap.currentUid, cooperationId)
+                                Log.forest("合种浇水🚿[$name]${jo.optString("barrageText")}")
+                            } else {
+                                Log.error(
+                                    TAG,
+                                    "module=合种 action=cooperateWater rpc=AntCooperateRpcCall.cooperateWater " +
+                                        "code=${jo.optString("resultCode")} msg=${jo.optString("resultDesc")} " +
+                                        "classification=UNKNOWN_NEEDS_REVIEW decision=LOG_ONLY plant=$name",
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            if (t is CancellationException || t is InterruptedException) throw t
+                            Log.printStackTrace(TAG, "cooperateWater err:", t)
                         }
                     }
                 }
             }
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.printStackTrace(TAG, t)
         } finally {
             io.github.aoguai.sesameag.util.maps.IdMapManager
@@ -296,12 +314,14 @@ class AntCooperate : ModelTask() {
             try {
                 val waterJo = JSONObject(AntCooperateRpcCall.loveTeamWater(teamId, waterAmount))
                 if (!ResChecker.checkRes(TAG, waterJo)) {
-                    Log.error(TAG, "真爱合种浇水响应未确认，将查询实际进度：$waterJo")
+                    Log.error(TAG, "真爱合种浇水失败 code=${waterJo.optString("resultCode")}")
+                    return
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.printStackTrace(TAG, "真爱合种浇水响应异常，将查询实际进度", e)
+                Log.printStackTrace(TAG, "真爱合种浇水响应异常", e)
+                return
             }
 
             val confirmation = JSONObject(AntCooperateRpcCall.queryLoveHome())
@@ -458,11 +478,15 @@ class AntCooperate : ModelTask() {
 
             try {
                 val waterJo = JSONObject(AntCooperateRpcCall.teamWater(teamId, finalWaterAmount))
-                if (!ResChecker.checkRes(TAG, waterJo)) Log.error(TAG, "组队浇水响应未确认，将查询实际进度：$waterJo")
+                if (!ResChecker.checkRes(TAG, waterJo)) {
+                    Log.error(TAG, "组队合种浇水失败 code=${waterJo.optString("resultCode")}")
+                    return
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.printStackTrace(TAG, "组队浇水响应异常，将查询实际进度", e)
+                Log.printStackTrace(TAG, "组队合种浇水响应异常", e)
+                return
             }
             val confirmation = JSONObject(AntCooperateRpcCall.queryTeamMemberList(teamId))
             if (!ResChecker.checkRes(TAG, confirmation)) return
@@ -529,30 +553,6 @@ class AntCooperate : ModelTask() {
          */
         private fun isTeam(homeObj: JSONObject): Boolean {
             return "Team" == homeObj.optString("nextAction", "")
-        }
-
-        private fun cooperateWater(
-            coopId: String,
-            count: Int,
-            name: String,
-        ): Boolean {
-            try {
-                val jo = JSONObject(AntCooperateRpcCall.cooperateWater(UserMap.currentUid, coopId, count))
-                if (ResChecker.checkRes(TAG, jo)) {
-                    Log.forest("合种浇水🚿[$name]${jo.optString("barrageText")}")
-                    Status.cooperateWaterToday(UserMap.currentUid, coopId)
-                    return true
-                }
-                Log.error(
-                    TAG,
-                    "module=合种 action=cooperateWater rpc=AntCooperateRpcCall.cooperateWater " +
-                        "code=${jo.optString("resultCode")} msg=${jo.optString("resultDesc")} " +
-                        "classification=UNKNOWN_NEEDS_REVIEW decision=LOG_ONLY plant=$name",
-                )
-            } catch (t: Throwable) {
-                Log.printStackTrace(TAG, "cooperateWater err:", t)
-            }
-            return false
         }
 
         /**
