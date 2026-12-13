@@ -29,6 +29,21 @@ object AntMemberRpcCall {
     private const val METHOD_GAIN_MY_AND_FAMILY_SUM_INSURED =
         "com.alipay.insgiftbff.insgiftMain.gainMyAndFamilySumInsured"
 
+    fun queryMerchantActivityTasks(taskCenInfo: String): String = RequestManager.requestString(
+        "alipay.promoprod.task.listQuery",
+        JSONArray().put(JSONObject().put("consultAccessFlag", true).put("taskCenInfo", taskCenInfo)).toString()
+    )
+
+    fun triggerMerchantActivityTask(taskId: String, stage: String, taskCenInfo: String): String =
+        RequestManager.requestString(
+            "alipay.promoprod.applet.trigger",
+            JSONArray().put(JSONObject()
+                .put("appletId", taskId)
+                .put("outbizno", taskId + io.github.aoguai.sesameag.util.TimeUtil.getDateStr2().replace("-", ""))
+                .put("stageCode", stage)
+                .put("taskCenInfo", taskCenInfo)).toString()
+        )
+
     fun queryExpressTasks(recommended: Boolean): String = RequestManager.requestString(
         "alipay.promoprod.task.listQuery",
         JSONArray().put(JSONObject().put("consultAccessFlag", true)
@@ -812,6 +827,23 @@ object AntMemberRpcCall {
     /**
      * 游戏中心赚现金任务领奖
      */
+    fun queryGameCenterBonusTasks(source: String): String = RequestManager.requestString(
+        "com.alipay.gameucdp.space.queryBySpaceCodeList",
+        JSONArray().put(JSONObject()
+            .put("__git", GAME_CENTER_GIT).put("appId", GAME_CENTER_P2E_APP_ID)
+            .put("bizExtInfo", JSONObject().put("appId", GAME_CENTER_P2E_APP_ID)
+                .put("p2eVersion", "").put("subscribePanelCheck", "true"))
+            .put("deviceLevel", "high").put("unityDeviceLevel", "high")
+            .put("p2eVersion", "").put("source", source).put("sourceTab", "p2e")
+            .put("spaceCodeList", JSONArray().put("p2e_ucdp_layer"))).toString(),
+    )
+
+    fun receiveGameCenterBonusPrize(task: JSONObject): String = RequestManager.requestString(
+        "com.alipay.gamecenteruprod.biz.rpc.p2e.receiveBonusTaskPrize",
+        JSONArray().put(JSONObject().put("appId", GAME_CENTER_P2E_APP_ID).put("p2eVersion", "")
+            .put("outBizNo", task.getString("outBizNo")).put("sign", task.getString("sign"))).toString(),
+    )
+
     @JvmStatic
     fun receiveGameCenterMilestone(task: JSONObject, source: String, oriChInfo: String): String =
         RequestManager.requestString(
@@ -1672,6 +1704,29 @@ object AntMemberRpcCall {
         } catch (e: Exception) {
             null
         }
+
+    @JvmStatic
+    fun queryGoldTicketGuess(symbol: String, chipId: String? = null): String {
+        val args = JSONObject().put("symbol", symbol)
+        if (chipId == null) {
+            args.put("guessStage", "rewardStage1")
+        } else {
+            args.put("guessStage", "rewardStage2").put("chipId", chipId)
+                .put("refer", "goldTickets").put("source", "MODAL")
+        }
+        return RequestManager.requestString(
+            "com.alipay.finscbff.needle.stock.detail.predictTrend.general.query",
+            JSONArray().put(args).toString(),
+        )
+    }
+
+    @JvmStatic
+    fun submitGoldTicketGuess(symbol: String, guessDay: String, direction: String, isAdmitGoldTickets: Boolean): String =
+        RequestManager.requestString(
+            "com.alipay.finscbff.needle.stock.detail.predictTrend.general.guess",
+            JSONArray().put(JSONObject().put("symbol", symbol).put("guessDay", guessDay)
+                .put("direction", direction).put("isAdmitGoldTickets", isAdmitGoldTickets)).toString(),
+        )
 
     @JvmStatic
     fun goldTicketIndexCollect(

@@ -59,9 +59,9 @@ internal suspend fun AntMember.finishMemberPointWorkflows(plan: AntMemberPointWo
         if (ApplicationHookConstants.isOffline()) {
             Log.member("⏭️ 当前处于离线模式，跳过会员阶段奖励领取")
         } else {
-            val claimedRewardCount = collectMemberTaskProcessAwards()
-            if (claimedRewardCount > 0) {
-                Log.member("🎯 会员阶段奖励领取完成，共${claimedRewardCount}项")
+            val acceptedRewardCount = collectMemberTaskProcessAwards()
+            if (acceptedRewardCount > 0) {
+                Log.member("🎯 会员阶段奖励领取请求已受理，共${acceptedRewardCount}项")
             }
         }
     }
