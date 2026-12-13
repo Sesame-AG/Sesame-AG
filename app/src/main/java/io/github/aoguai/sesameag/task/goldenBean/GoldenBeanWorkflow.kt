@@ -18,6 +18,7 @@ import io.github.aoguai.sesameag.util.UserDataStoreManager
 import io.github.aoguai.sesameag.util.maps.UserMap
 import io.github.aoguai.sesameag.task.common.GameCenterPlayRpcCall
 import io.github.aoguai.sesameag.task.common.NonDurationGameTask
+import io.github.aoguai.sesameag.task.TaskExecutionOutcome
 import io.github.aoguai.sesameag.task.common.DeferredReason
 import io.github.aoguai.sesameag.util.CoroutineUtils
 import kotlinx.coroutines.runBlocking
@@ -65,12 +66,13 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
             exchangedEntries.forEach { it.runTaskFlow(executeIntervalInt) }
             GoldenBeanTreasureSupport.collectFloatingBeans()
             Model.getModel(AntOrchard::class.java)?.resumeTasksAfterGoldenBeanProgress()
-            Model.getModel(AntStall::class.java)?.resumeTasksAfterGoldenBeanProgress()
+
         }
         Log.goldenBean("金豆夺宝[今日任务已处理，保留资源兑换与求签检查]")
         return
     }
 
+    var signedToday = false
     val entryRuns = GoldenBeanRpcCall.ENTRIES.mapNotNull { entry ->
         val indexResponse = GoldenBeanTreasureSupport.parseResponse(GoldenBeanRpcCall.index(entry))
         if (indexResponse == null || !GoldenBeanTreasureSupport.isSuccess(indexResponse)) {
@@ -84,6 +86,9 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
             GoldenBeanTreasureSupport.handleFortuneDraw(indexResponse)
         }
         val signSyncResponse = GoldenBeanTreasureSupport.handleDailySign(indexResponse, entry)
+        if (entry == GoldenBeanRpcCall.MASTER_ENTRY && !GoldenBeanTreasureSupport.isTodaySigned(indexResponse) &&
+            GoldenBeanTreasureSupport.isTodaySigned(signSyncResponse)
+        ) signedToday = true
         val marketingSource =
             signSyncResponse?.takeIf { GoldenBeanTreasureSupport.isSuccess(it) && it.optJSONObject("marketingPopupTask") != null } ?: indexResponse
         GoldenBeanTreasureSupport.handleMarketingPopup(marketingSource, entry)
@@ -98,7 +103,7 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
             Log.printStackTrace(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆商城目录暂未完成，保留已有目录与查询进度", t)
         }
     }
-    val attemptedGameActions = mutableSetOf<String>()
+    val attemptedGameActions = TaskFlowExecutionState()
     val identity = RpcDailyCircuit.captureIdentity()
     var taskResults = entryRuns.associateWith { it.runTaskFlow(executeIntervalInt) }
     var confirmedTaskProgress = taskResults.values.any { it.progressed }
@@ -108,23 +113,15 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
         } else {
             GoldenBeanTreasureSupport.runGameCenterOpportunityFlow(attemptedGameActions)
         }
-    var needsTaskRefresh = taskResults.values.any { it.progressed } || gameResult.progressed
-    while (!gameResult.blocked && needsTaskRefresh) {
+    // 每个入口的 TaskFlow 已刷新至本批结束；只有乐园的新进展会反向解锁主入口。
+    while (masterRun != null && gameResult.progressed) {
         if (Thread.currentThread().isInterrupted) throw InterruptedException("金豆任务流程已中断")
         if (ApplicationHookConstants.isOffline() || !RpcDailyCircuit.isCurrent(identity)) return
-        taskResults = entryRuns.associateWith { it.runTaskFlow(executeIntervalInt) }
-        confirmedTaskProgress = confirmedTaskProgress || taskResults.values.any { it.progressed }
-        val shouldRunGameCenter = taskResults.values.any { it.progressed } || gameResult.progressed
-        if (masterRun != null && shouldRunGameCenter) {
-            gameResult = GoldenBeanTreasureSupport.runGameCenterOpportunityFlow(attemptedGameActions)
-        }
-        needsTaskRefresh = taskResults.values.any { it.progressed } || gameResult.progressed
-    }
-    if (gameResult.blocked && masterRun != null && !ApplicationHookConstants.isOffline() && RpcDailyCircuit.isCurrent(identity)) {
-        io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordFlow(
-            TaskFlowExecutionState(), GOLDEN_BEAN_BLACKLIST_MODULE, "金豆乐园",
-            io.github.aoguai.sesameag.task.common.TaskFlowRunResult(false, gameResult.progressed, false, 1, failureCount = 1),
-        )
+        val refreshed = masterRun.runTaskFlow(executeIntervalInt)
+        taskResults = taskResults + (masterRun to refreshed)
+        confirmedTaskProgress = confirmedTaskProgress || refreshed.progressed
+        if (gameResult.blocked || !refreshed.progressed || refreshed.interrupted) break
+        gameResult = GoldenBeanTreasureSupport.runGameCenterOpportunityFlow(attemptedGameActions)
     }
     val exchangedEntries = runGoldenBeanExchanges(entryRuns)
     if (exchangedEntries.isNotEmpty()) {
@@ -133,11 +130,13 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
         confirmedTaskProgress = confirmedTaskProgress || refreshedResults.values.any { it.progressed }
     }
     val minerConfirmed = masterRun?.adapter?.isMinerEntryReceived() != true ||
-        GoldenBeanTreasureSupport.runMiner()
+        runGoldenBeanMiner() == TaskExecutionOutcome.SUCCESS
 
     val floatingConfirmed = GoldenBeanTreasureSupport.collectFloatingBeans() && initialFloatingConfirmed
     val allEntrancesQueried = entryRuns.size == GoldenBeanRpcCall.ENTRIES.size
-    val allTaskFlowsConfirmed = taskResults.values.all { it.completed && !it.stopped }
+    val allTaskFlowsConfirmed = taskResults.all { (run, result) ->
+        !run.failed && result.completed && !result.stopped
+    }
     val hasUnresolvedTasks = entryRuns.any { it.adapter.hasUnresolvedTasks() }
     if (allEntrancesQueried && floatingConfirmed && minerConfirmed && allTaskFlowsConfirmed && gameResult.completed && !hasUnresolvedTasks) {
         Status.setFlagToday(StatusFlags.FLAG_GOLDEN_BEAN_TASKS_DONE)
@@ -147,10 +146,10 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
         Log.goldenBean("金豆夺宝仍有非黑名单待完成或待领奖任务，不写入今日完成标记")
     }
     // 先保存金豆最终确认结果，再续接依赖任务，避免收尾读到旧的依赖状态。
-    if (confirmedTaskProgress || exchangedEntries.isNotEmpty() || Status.hasFlagToday(StatusFlags.FLAG_GOLDEN_BEAN_TASKS_DONE)) {
+    if (confirmedTaskProgress || exchangedEntries.isNotEmpty() || signedToday || gameResult.progressed) {
         Model.getModel(AntOrchard::class.java)?.resumeTasksAfterGoldenBeanProgress()
-        Model.getModel(AntStall::class.java)?.resumeTasksAfterGoldenBeanProgress()
     }
+    if (signedToday) Model.getModel(AntStall::class.java)?.resumeTasksAfterGoldenBeanProgress()
 }
 
 private const val GOLDEN_BEAN_MALL_PENDING = "goldenBeanMallPending"
@@ -300,13 +299,15 @@ private data class GoldenBeanEntryRun(
     val adapter: GoldenBeanTaskFlowAdapter,
 ) {
     private val executionState = TaskFlowExecutionState()
+    var failed = false
+        private set
 
     fun runTaskFlow(executeInterval: Int) =
         TaskFlowEngine(
             adapter,
             roundSleepMs = executeInterval.toLong().coerceAtLeast(425L),
             executionState = executionState,
-        ).run()
+        ).run().also { if (it.failureCount > 0 || it.interrupted) failed = true }
 }
 
 private fun GoldenBeanTreasure.runGoldenBeanExchanges(entryRuns: List<GoldenBeanEntryRun>): List<GoldenBeanEntryRun> =
@@ -317,6 +318,132 @@ private fun GoldenBeanTreasure.runGoldenBeanExchanges(entryRuns: List<GoldenBean
             else -> false
         }
     }
+
+internal fun GoldenBeanTreasure.runGoldenBeanMiner(): TaskExecutionOutcome {
+    val adapter = GoldenBeanMinerTaskFlowAdapter()
+    val executionState = TaskFlowExecutionState()
+    while (true) {
+        if (!GoldenBeanTreasureSupport.runMiner()) return TaskExecutionOutcome.FAILED
+        val result = TaskFlowEngine(
+            adapter, roundSleepMs = executeIntervalInt.toLong().coerceAtLeast(500L), executionState = executionState,
+        ).run()
+        if (result.interrupted) return TaskExecutionOutcome.CANCELLED
+        if (result.failureCount > 0 || result.stopped) return TaskExecutionOutcome.FAILED
+        if (adapter.hasGrabChance) continue
+        return if (result.completed) TaskExecutionOutcome.SUCCESS else TaskExecutionOutcome.SKIPPED
+    }
+}
+
+private class GoldenBeanMinerTaskFlowAdapter : TaskFlowAdapter {
+    override val moduleName: String = GOLDEN_BEAN_BLACKLIST_MODULE
+    override val flowName: String = "金猫矿工补次数"
+    override val stateScope: String = "GOLDEN_BEAN_MINER"
+    private val identity = RpcDailyCircuit.captureIdentity()
+    private var remainingTimes = 0
+    var hasGrabChance = false
+        private set
+
+    override fun query(): JSONObject {
+        hasGrabChance = false
+        return GoldenBeanTreasureSupport.parseResponse(GoldenBeanRpcCall.minerIndex()) ?: JSONObject()
+    }
+
+    override fun isQuerySuccess(response: JSONObject): Boolean {
+        if (!GoldenBeanTreasureSupport.isSuccess(response) || response.isNull("enabled")) return false
+        if (!response.optBoolean("enabled")) return true
+        val progress = response.optJSONObject("minerInfo")?.optJSONObject("taskProgress") ?: return false
+        return !progress.isNull("canGrab") && progress.optInt("remainingTimes", -1) >= 0
+    }
+
+    override fun isQueryComplete(response: JSONObject): Boolean =
+        !response.optBoolean("enabled") || hasGrabChance ||
+            response.optJSONObject("minerInfo")?.optJSONArray("chanceExtraTasks") != null
+
+    override fun extractItems(response: JSONObject): List<TaskFlowItem> {
+        val info = response.optJSONObject("minerInfo")
+        val progress = info?.optJSONObject("taskProgress")
+        remainingTimes = progress?.optInt("remainingTimes", 0) ?: 0
+        hasGrabChance = response.optBoolean("enabled") && progress?.optBoolean("canGrab") == true && remainingTimes > 0
+        if (!response.optBoolean("enabled") || hasGrabChance) return emptyList()
+        val tasks = info?.optJSONArray("chanceExtraTasks") ?: return emptyList()
+        return buildList {
+            for (index in 0 until tasks.length()) {
+                val task = tasks.getJSONObject(index)
+                val taskId = task.optString("taskId")
+                val scene = task.optString("sceneCode").ifBlank { stateScope }
+                val id = "$scene:${taskId.ifBlank { "UNKNOWN_$index" }}"
+                add(TaskFlowItem(
+                    id = id, title = id, type = taskId, sceneCode = scene,
+                    status = task.optString("taskStatus").ifBlank { "TODO" }, raw = task,
+                    blacklistKeys = listOf(id),
+                    progress = "${task.optInt("taskProgress")}/${task.optInt("taskRequire")}",
+                ))
+            }
+        }
+    }
+
+    override fun mapPhase(item: TaskFlowItem): TaskFlowPhase = when (item.status) {
+        "RECEIVED", "DONE" -> TaskFlowPhase.TERMINAL
+        "TODO", "FINISHED", "TO_RECEIVE" -> TaskFlowPhase.READY_TO_COMPLETE
+        else -> TaskFlowPhase.UNKNOWN
+    }
+
+    override fun complete(item: TaskFlowItem): TaskFlowActionResult {
+        if (item.type.isBlank()) return GoldenBeanTreasureSupport.missingTaskTypeFailure(item, "finishMinerTrialTask")
+        if (item.sceneCode != stateScope) return TaskFlowActionResult.failure(
+            TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = "补次数任务sceneCode不匹配", raw = item.raw.toString(),
+        )
+        check(RpcDailyCircuit.isCurrent(identity)) { "矿工试玩账号会话已变化" }
+        val cfg = item.raw?.optJSONObject("taskDisplayConfig") ?: item.raw?.optJSONObject("bizInfo")
+        val descriptor = GameCenterPlayRpcCall.describeTask(cfg)
+        if (descriptor.gameAppId.isBlank()) return TaskFlowActionResult.failure(
+            TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = "矿工试玩缺少gameAppId", raw = item.raw.toString(),
+        )
+        val duration = cfg?.optJSONObject("floatBallConfig")?.optInt("floatBallDuration")?.takeIf { it > 0 }
+            ?: descriptor.contract?.playTime
+        val source = descriptor.source.ifBlank { "jddb_mc_xhnoxa95" }
+        val entered = GameCenterPlayRpcCall.enterGame(descriptor.gameAppId)
+        if (!entered.accepted) return TaskFlowActionResult.failure(entered.failureType, message = "矿工试玩进入失败", raw = entered.raw)
+        val startedAt = System.currentTimeMillis()
+        for ((event, eventSource) in listOf("GAME_FIRST_FRAME" to "paladinx_auto", "loading_completed" to "my.reportLoadingCompleted")) {
+            val response = GoldenBeanTreasureSupport.parseResponse(
+                GoldenBeanRpcCall.submitMinerGameEvent(descriptor.gameAppId, source, event, eventSource),
+            ) ?: return GoldenBeanTreasureSupport.emptyResponseFailure(item, event)
+            val result = GoldenBeanTreasureSupport.actionResult(item, response, event)
+            if (!result.success) return result
+        }
+        val played = GoldenBeanTreasureSupport.parseResponse(GoldenBeanRpcCall.submitMinerGameEvent(
+            descriptor.gameAppId, source, "game_play", "my.reportGamePlay", System.currentTimeMillis() - startedAt,
+        )) ?: return GoldenBeanTreasureSupport.emptyResponseFailure(item, "game_play")
+        val playResult = GoldenBeanTreasureSupport.actionResult(item, played, "game_play")
+        if (!playResult.success) return playResult
+        if (duration != null) {
+            val durationResult = GameCenterPlayRpcCall.advanceDuration(
+                "golden_miner:${item.id}:$startedAt",
+                GameCenterPlayRpcCall.Contract(gameAppId = descriptor.gameAppId, playTime = duration, source = source),
+            )
+            if (!durationResult.success || durationResult.deferredReason != null) return durationResult
+        }
+        val response = GoldenBeanTreasureSupport.parseResponse(
+            GoldenBeanRpcCall.finishMinerTrialTask(item.sceneCode, item.type, startedAt, identity.userId),
+        ) ?: return GoldenBeanTreasureSupport.emptyResponseFailure(item, "finishMinerTrialTask")
+        val result = GoldenBeanTreasureSupport.actionResult(item, response, "finishMinerTrialTask")
+        if (!result.success) return result
+        val refreshed = query()
+        val updated = refreshed.optJSONObject("minerInfo")?.optJSONObject("taskProgress")
+        if (!isQuerySuccess(refreshed) || updated == null || updated.optInt("remainingTimes", -1) <= remainingTimes) {
+            return TaskFlowActionResult.failure(TaskRpcFailureType.RETRYABLE_RPC,
+                message = "矿工结项后未确认抓取次数增加", raw = "$response | $refreshed")
+        }
+        Log.goldenBean("金猫矿工补次数[${item.type}] +${updated.optInt("remainingTimes") - remainingTimes}")
+        remainingTimes = updated.optInt("remainingTimes")
+        hasGrabChance = updated.optBoolean("canGrab") && remainingTimes > 0
+        return TaskFlowActionResult.success(refreshAfterAction = true)
+    }
+
+    override fun logInfo(message: String) = Log.goldenBean(message)
+    override fun logError(message: String) = Log.error(GOLDEN_BEAN_BLACKLIST_MODULE, message)
+}
 
 private class GoldenBeanTaskFlowAdapter(
     private val entry: GoldenBeanEntry,
@@ -338,6 +465,11 @@ private class GoldenBeanTaskFlowAdapter(
     }
 
     override fun isQuerySuccess(response: JSONObject): Boolean = GoldenBeanTreasureSupport.isSuccess(response)
+
+    override fun isQueryComplete(response: JSONObject): Boolean {
+        val tasks = response.optJSONArray("taskList") ?: return false
+        return (0 until tasks.length()).all { !tasks.optJSONObject(it)?.optString("sceneCode").isNullOrBlank() }
+    }
 
     override fun extractItems(response: JSONObject): List<TaskFlowItem> {
         latestTaskResponse = response
@@ -398,6 +530,12 @@ private class GoldenBeanTaskFlowAdapter(
             else -> TaskFlowPhase.UNKNOWN
         }
 
+    override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean {
+        if (previous.current != null && current.current != null && current.current > previous.current) return true
+        val before = previous.raw?.optInt("taskProgress", -1) ?: -1
+        return before >= 0 && (current.raw?.optInt("taskProgress", -1) ?: -1) > before
+    }
+
     override fun isFlowHandledToday(): Boolean = false
 
     override fun shouldSkip(item: TaskFlowItem): Boolean {
@@ -430,10 +568,28 @@ private class GoldenBeanTaskFlowAdapter(
                 GoldenBeanRpcCall.receiveTaskAward(item.type, entry)
             },
         ) ?: return GoldenBeanTreasureSupport.emptyResponseFailure(item, "receive")
-        if (GoldenBeanTreasureSupport.isSuccess(response)) {
-            nextQuerySyncTypes = RECEIVE_TASK_SYNC_TYPES
-        }
-        return GoldenBeanTreasureSupport.actionResult(item, response, "receive")
+        val result = GoldenBeanTreasureSupport.actionResult(item, response, "receive")
+        if (!result.success) return result
+        nextQuerySyncTypes = RECEIVE_TASK_SYNC_TYPES
+        return result.copy(raw = response.toString())
+    }
+
+    override fun isPendingActionResolved(
+        item: TaskFlowItem,
+        action: TaskFlowAction,
+        response: JSONObject,
+        items: List<TaskFlowItem>,
+        submitted: JSONObject?,
+    ): Boolean? {
+        if (action != TaskFlowAction.RECEIVE || item.current == null || item.limit == null ||
+            item.current >= item.limit || item.limit <= 1
+        ) return null
+        val refreshed = items.firstOrNull { isSameTask(item, it) } ?: return null
+        if (refreshed.status != "TODO" || refreshed.current != item.current) return null
+
+        // 多档奖励领取后可回到同一次数的 TODO；必须同时有本次增奖回执。
+        val receipt = submitted?.optString("raw")?.takeIf { it.isNotBlank() } ?: return false
+        return refreshed.limit == item.limit && JSONObject(receipt).optLong("incAwardCount") > 0
     }
 
     override fun complete(item: TaskFlowItem): TaskFlowActionResult {
@@ -463,15 +619,11 @@ private class GoldenBeanTaskFlowAdapter(
                 if (!GoldenBeanTreasureSupport.isSuccess(config)) {
                     return GoldenBeanTreasureSupport.actionResult(item, config, "adTaskApplayerQuery")
                 }
-                val duration = config.optJSONObject("resultData")?.optLong("duration", 0L) ?: 0L
-                if (duration > 0L) {
-                    runBlocking { CoroutineUtils.sleepCompat(duration * 1000L) }
-                }
             }
             val response = GoldenBeanTreasureSupport.parseResponse(AntMemberRpcCall.taskFinish(adBizId))
                 ?: return GoldenBeanTreasureSupport.emptyResponseFailure(item, "adTaskFinish")
             nextQuerySyncTypes = TASK_STATUS_SYNC_TYPES
-            return GoldenBeanTreasureSupport.actionResult(item, response, "adTaskFinish")
+            return GoldenBeanTreasureSupport.actionResult(item, response, "adTaskFinish").copy(progressChanged = false)
         }
         if (item.actionType != GoldenBeanRpcCall.WAKUANG_ACTION_TYPE &&
             !(entry == GoldenBeanRpcCall.MASTER_ENTRY && item.type == GoldenBeanRpcCall.JINDOULEYUAN_TASK_TYPE &&
@@ -541,7 +693,7 @@ private class GoldenBeanTaskFlowAdapter(
     }
 
     fun hasUnresolvedTasks(): Boolean {
-        val taskList = latestTaskResponse.optJSONArray("taskList") ?: return false
+        val taskList = latestTaskResponse.optJSONArray("taskList") ?: return true
         for (index in 0 until taskList.length()) {
             val task = taskList.optJSONObject(index) ?: continue
             if (task.optString("sceneCode") != entry.taskSceneCode) {
@@ -609,11 +761,8 @@ private class GoldenBeanTaskFlowAdapter(
         if (taskRequire > 0) {
             parts.add("task=${task.optInt("taskProgress", 0)}/$taskRequire")
         }
-        task.optJSONArray("multiStageDisplayList")?.let { stages ->
-            for (index in 0 until stages.length()) {
-                val stage = stages.getJSONObject(index)
-                parts.add("stage=$index:${stage.optInt("timeCount")}:${stage.optString("status")}")
-            }
+        if (task.has("alreadyReceiveAwardCount")) {
+            parts.add("received=${task.optInt("alreadyReceiveAwardCount")}")
         }
         return parts.joinToString(" ")
     }

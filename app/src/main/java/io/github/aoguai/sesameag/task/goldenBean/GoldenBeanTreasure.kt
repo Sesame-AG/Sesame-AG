@@ -16,7 +16,6 @@ import io.github.aoguai.sesameag.model.modelFieldExt.BooleanModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField
 import io.github.aoguai.sesameag.task.ModelTask
 import io.github.aoguai.sesameag.util.SerialTaskQueue
-import org.json.JSONObject
 import io.github.aoguai.sesameag.util.Log
 import kotlin.math.max
 

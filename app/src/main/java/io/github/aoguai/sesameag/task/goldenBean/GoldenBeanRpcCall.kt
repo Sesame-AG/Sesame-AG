@@ -198,6 +198,31 @@ internal object GoldenBeanRpcCall {
             },
         )
 
+    fun finishMinerTrialTask(sceneCode: String, taskType: String, startedAt: Long, userId: String): String =
+        request(
+            "com.alipay.antieptask.finishTaskantorchard",
+            JSONObject().put("finishBusinessInfo", JSONObject().put("bizType", MASTER_ENTRY.bizType))
+                .put("outBizNo", "$userId$startedAt").put("requestType", "NORMAL")
+                .put("sceneCode", sceneCode).put("source", "h5").put("taskType", taskType).put("userId", userId),
+        )
+
+    fun submitMinerGameEvent(appId: String, source: String, eventId: String, eventSource: String, elapsedMs: Long = 0L): String =
+        request(
+            "com.alipay.gameevent.biz.rpc.submitEvent",
+            JSONObject().put("appId", appId).put("eventId", eventId).put("source", eventSource)
+                .put("idempotentNo", "platform_${System.currentTimeMillis()}_${java.util.UUID.randomUUID()}_0")
+                .put("eventAttrMap", JSONObject().apply {
+                    if (eventId == "GAME_FIRST_FRAME") put("ALIVE_ENTER", "0")
+                    put("CH_INFO", source)
+                    put("CPS_ID", "unknown")
+                    if (elapsedMs > 0L) put("GAME_ELAPASED_TIME", elapsedMs)
+                    put("GAME_VERSION", "1.0.0")
+                    put("PALADINX_VERSION", "2.2.16")
+                    put("PLAY_SCENE", "NORMAL")
+                    put("SCENE_ID", "goldenbean")
+                }),
+        )
+
     fun minerGrab(
         grabResult: String,
         itemId: String = "",
