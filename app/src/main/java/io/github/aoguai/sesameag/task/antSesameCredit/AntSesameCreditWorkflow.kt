@@ -63,14 +63,9 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
         }
 
         if (sesameTask?.value == true) {
-            if (hasFlagToday(StatusFlags.FLAG_SESAME_DO_ALL_AVAILABLE_TASK)) {
-                Log.sesame("⏭️ 今天已完成过芝麻信用任务，跳过执行")
-            } else {
-                Log.sesame("🎮 开始执行芝麻信用任务")
-                val summary = doAllAvailableSesameTask()
-                accountInterrupted = summary.interrupted
-                splitBrowseRemaining = summary.splitBrowseRemaining
-            }
+            val summary = doAllAvailableSesameTask()
+            accountInterrupted = summary.interrupted
+            splitBrowseRemaining = summary.splitBrowseRemaining
             if (accountInterrupted || ApplicationHookConstants.isOffline()) {
                 Log.sesame("芝麻信用任务被离线或验证状态中断，保留后续重试机会")
             } else {
@@ -84,7 +79,7 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
         }
 
         if (collectSesame?.value == true) {
-            if (hasFlagToday(StatusFlags.FLAG_SESAME_COLLECT_DONE)) {
+            if (sesameTask?.value != true && hasFlagToday(StatusFlags.FLAG_SESAME_COLLECT_DONE)) {
                 Log.sesame("⏭️ 今天已处理过芝麻粒领取，跳过执行")
             } else {
                 claimSesame = true
@@ -103,18 +98,14 @@ internal suspend fun AntSesameCredit.prepareSesameWorkflows(
 
     val plan = AntSesameCreditWorkflowPlan(
         claimSesame = (claimSesame || sesameAlchemy?.value == true) &&
-            !hasFlagToday(StatusFlags.FLAG_SESAME_COLLECT_DONE),
+            (sesameTask?.value == true || !hasFlagToday(StatusFlags.FLAG_SESAME_COLLECT_DONE)),
         claimProgress = claimProgress,
         allowed = true,
         alchemyExecutionState = alchemyExecutionState,
     )
     if (sesameAlchemy?.value == true) {
         deferredTasks.add(scope.async(Dispatchers.IO) {
-            if (!hasFlagToday(StatusFlags.FLAG_SESAME_ALCHEMY_NEXT_DAY_AWARD)) {
-                doSesameAlchemyNextDayAward()
-            } else {
-                Log.sesame("芝麻粒次日奖励今日已检查，跳过重复执行")
-            }
+            processAlchemyEntries()
             if (!ApplicationHookConstants.isOffline()) doSesameAlchemy(plan)
         })
     }

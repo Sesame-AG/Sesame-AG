@@ -156,9 +156,6 @@ object StatusFlags {
 
     const val FLAG_ANTMEMBER_MEMBER_FLOATING_BALL_FAILED_TODAY = "AntMember::memberFloatingBallFailedToday"
 
-    /** 今日会员任务已处理到无需继续刷新 */
-    const val FLAG_ANTMEMBER_MEMBER_TASK_EMPTY_TODAY: String = "AntMember::memberTaskEmptyToday"
-
     /** RPC 今日硬阻塞停止标识；后缀为完整 RPC 方法名。 */
     const val FLAG_RPC_DAILY_RISK_STOP_PREFIX: String = "Rpc::dailyRiskStop::"
 
@@ -211,8 +208,8 @@ object StatusFlags {
     // 芝麻信用 / 芝麻粒
     // ============================================================
 
-    /** 芝麻信用：今日是否已处理全部可执行任务 */
-    const val FLAG_SESAME_DO_ALL_AVAILABLE_TASK: String = "AntSesameCredit::doAllAvailableSesameTask"
+    /** 芝麻信用：成长锦囊接取已完成 */
+    const val FLAG_SESAME_GROWTH_GUIDE_ACCEPT: String = "AntSesameCredit::doAllAvailableSesameTask::growthGuideAccept"
 
     /** 芝麻树：今日任务奖励已尝试领取，等待服务端刷新确认 */
     const val FLAG_SESAME_ZHIMA_TREE_TASK_HANDLED_TODAY: String =
@@ -348,9 +345,6 @@ object StatusFlags {
 
     /** 神奇海洋：帮助好友清理垃圾今日已达到上限 */
     const val FLAG_ANTOCEAN_HELP_CLEAN_ALL_FRIEND_LIMIT = "Ocean::HELP_CLEAN_ALL_FRIEND_LIMIT"
-
-    /** 神奇海洋：今日任务列表已确认无可执行项 */
-    const val FLAG_ANTOCEAN_TASKS_DONE = "AntOcean::tasksDone"
 
     /** 神奇海洋：连续访问任务今天已取得有效进度 */
     const val FLAG_ANTOCEAN_CONSECUTIVE_VISIT_DONE = "AntOcean::consecutiveVisitDone"

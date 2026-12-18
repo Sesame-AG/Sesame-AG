@@ -137,18 +137,10 @@ object ModelFieldTodayStateResolver {
             "AntMember.memberTask",
             "AntMember.memberSignPageTask",
             "AntMember.memberSignInAdTask" -> {
-                when {
-                    Status.hasFlagToday(StatusFlags.FLAG_ANTMEMBER_MEMBER_FLOATING_BALL_FAILED_TODAY) -> {
-                        ModelFieldTodayState(reason = "今日浮球已停止请求，其他会员任务按状态执行")
-                    }
-
-                    Status.hasFlagToday(StatusFlags.FLAG_ANTMEMBER_MEMBER_TASK_EMPTY_TODAY) -> {
-                        inactive("今日会员任务已处理")
-                    }
-
-                    else -> {
-                        ModelFieldTodayState()
-                    }
+                if (Status.hasFlagToday(StatusFlags.FLAG_ANTMEMBER_MEMBER_FLOATING_BALL_FAILED_TODAY)) {
+                    ModelFieldTodayState(reason = "今日浮球已停止请求，其他会员任务按状态执行")
+                } else {
+                    ModelFieldTodayState()
                 }
             }
 
@@ -218,7 +210,11 @@ object ModelFieldTodayStateResolver {
             }
 
             "AntSesameCredit.sesameTask" -> {
-                sesameTaskState()
+                if (Status.hasFlagToday(StatusFlags.FLAG_SESAME_JOIN_LIMIT_REACHED)) {
+                    ModelFieldTodayState(reason = "今日领取已达上限，已领取的任务仍可继续")
+                } else {
+                    ModelFieldTodayState()
+                }
             }
 
             "AntSesameCredit.enableZhimaTree" -> {
@@ -375,10 +371,6 @@ object ModelFieldTodayStateResolver {
                 } else ModelFieldTodayState()
             }
 
-            "AntOcean.dailyOceanTask" -> {
-                flag(StatusFlags.FLAG_ANTOCEAN_TASKS_DONE, "今日海洋任务已处理")
-            }
-
             "AntOrchard.orchardSpreadManureCount" -> {
                 limitReached(
                     current = Status.getIntFlagToday(StatusFlags.FLAG_ANTORCHARD_SPREAD_MANURE_COUNT),
@@ -533,21 +525,6 @@ object ModelFieldTodayStateResolver {
             inactive(reason)
         } else {
             ModelFieldTodayState()
-        }
-
-    private fun sesameTaskState(): ModelFieldTodayState =
-        when {
-            Status.hasFlagToday(StatusFlags.FLAG_SESAME_DO_ALL_AVAILABLE_TASK) -> {
-                inactive("今日芝麻信用任务已处理")
-            }
-
-            Status.hasFlagToday(StatusFlags.FLAG_SESAME_JOIN_LIMIT_REACHED) -> {
-                inactive("今日芝麻信用任务领取已达上限")
-            }
-
-            else -> {
-                ModelFieldTodayState()
-            }
         }
 
     private fun neverlandGridState(modelFields: ModelFields): ModelFieldTodayState {
