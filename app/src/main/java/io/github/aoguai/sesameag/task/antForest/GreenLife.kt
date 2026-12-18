@@ -238,11 +238,11 @@ object GreenLife {
     }
 
     private fun isSuccessResponse(response: JSONObject): Boolean {
-        if (response.optBoolean("success") || response.optBoolean("isSuccess")) {
-            return true
-        }
-
         val data = response.optJSONObject("data")
+        if (response.opt("success") == false || response.opt("isSuccess") == false ||
+            data?.opt("success") == false || data?.opt("isSuccess") == false
+        ) return false
+        if (response.optBoolean("success") || response.optBoolean("isSuccess")) return true
         val successCodes = listOf(
             response.opt("resultCode"),
             response.opt("code"),

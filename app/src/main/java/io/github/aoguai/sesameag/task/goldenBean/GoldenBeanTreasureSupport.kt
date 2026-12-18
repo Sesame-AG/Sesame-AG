@@ -18,11 +18,7 @@ import io.github.aoguai.sesameag.task.exchange.ExchangeSafety
 import io.github.aoguai.sesameag.util.maps.UserMap
 import io.github.aoguai.sesameag.task.common.DeferredReason
 import io.github.aoguai.sesameag.task.common.GameCenterPlayRpcCall
-import io.github.aoguai.sesameag.task.common.TaskFlowAdapter
-import io.github.aoguai.sesameag.task.common.TaskFlowEngine
-import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
-import io.github.aoguai.sesameag.task.common.TaskFlowAction
-import io.github.aoguai.sesameag.task.common.TaskFlowPhase
+import io.github.aoguai.sesameag.task.common.LeyuanGameTask
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
 import io.github.aoguai.sesameag.task.common.TaskFlowItem
 import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
@@ -44,6 +40,11 @@ internal data class GoldenBeanManureExchangePlan(
 internal data class GoldenBeanSesameExchangePlan(
     val exchangeBeanAmount: Int,
     val exchangedToday: Int,
+)
+
+private data class GoldenBeanGameState(
+    val drawRights: JSONObject?,
+    val candidates: List<GameCenterPlayRpcCall.DeliveryBenefitCandidate>,
 )
 
 internal data class GoldenBeanGameFlowResult(
@@ -767,109 +768,148 @@ internal object GoldenBeanTreasureSupport {
     }
 
     internal suspend fun runGameCenterOpportunityFlow(
-        executionState: TaskFlowExecutionState,
+        attemptedActions: MutableSet<String>,
     ): GoldenBeanGameFlowResult {
-        val result = TaskFlowEngine(object : TaskFlowAdapter {
-            override val moduleName = GOLDEN_BEAN_BLACKLIST_MODULE
-            override val flowName = "金豆乐园"
-            override val continueCurrentRoundOnRetryableFailure = true
-            private var rights: JSONObject? = null
-            private var candidates = emptyList<GameCenterPlayRpcCall.DeliveryBenefitCandidate>()
+        val identity = RpcDailyCircuit.captureIdentity()
+        val startedAt = System.currentTimeMillis()
+        val drawKey = "gameCenter:draw"
+        var progressed = false
+        var failed = false
+        var drawBlocked = drawKey in TaskBlacklist.getBlacklist(GOLDEN_BEAN_BLACKLIST_MODULE)
+        var before = queryGameCenterState()
+        while (before != null) {
+            currentCoroutineContext().ensureActive()
+            if (ApplicationHookConstants.isOffline() || !RpcDailyCircuit.isCurrent(identity) ||
+                !TimeUtil.isSameDay(startedAt, System.currentTimeMillis())
+            ) return GoldenBeanGameFlowResult(false, progressed, blocked = true)
 
-            override fun query() = parseResponse(GoldenBeanRpcCall.queryGameList()) ?: JSONObject()
-            override fun isQuerySuccess(response: JSONObject) = isSuccess(response)
-
-            override fun isQueryComplete(response: JSONObject): Boolean {
-                val data = response.optJSONObject("resData") ?: response
-                return (data.optJSONArray("gameThemeList") != null || candidates.isNotEmpty()) &&
-                    (rights?.optInt("quotaCanUse", -1) ?: -1) >= 0
-            }
-
-            override fun extractItems(response: JSONObject): List<TaskFlowItem> {
-                rights = findObjectByKey(response, "gameCenterDrawRights")
-                candidates = GameCenterPlayRpcCall.collectDeliveryBenefitCandidates(response)
-                val quota = rights?.optInt("quotaCanUse", -1) ?: -1
-                val used = rights?.optInt("usedQuota", 0) ?: 0
-                val limit = rights?.optInt("quotaLimit", 0) ?: 0
-                return buildList {
-                    for (candidate in candidates) add(TaskFlowItem(
-                        id = candidate.key, title = candidate.title,
-                        status = if (candidate.hasPendingReward) "TODO" else "DONE",
-                        raw = candidate.rawBenefit, current = candidate.rightTimes, limit = candidate.rightTimesLimit,
-                        progress = candidate.snapshotKey,
-                        blacklistKeys = listOf("gameCenter:${candidate.key}"),
-                    ))
-                    if (rights != null && quota >= 0 && used >= 0) {
-                        add(TaskFlowItem(
-                            id = "draw", title = "金豆乐园抽奖",
-                            status = if (quota > 0 && (limit <= 0 || used < limit)) "TODO" else "DONE",
-                            raw = rights, current = used, progress = quota.toString(), blacklistKeys = listOf("gameCenter:draw"),
-                        ))
-                    }
+            val rights = before.drawRights
+            val quota = rights?.optInt("quotaCanUse", 0)?.coerceAtLeast(0) ?: 0
+            val used = rights?.optInt("usedQuota", 0)?.coerceAtLeast(0) ?: 0
+            val limit = rights?.optInt("quotaLimit", 0)?.coerceAtLeast(0) ?: 0
+            val blacklist = TaskBlacklist.getBlacklist(GOLDEN_BEAN_BLACKLIST_MODULE)
+            if (!drawBlocked && quota > 0 && (limit <= 0 || used < limit)) {
+                val raw = try {
+                    GoldenBeanRpcCall.drawGameCenterAward()
+                } catch (t: Exception) {
+                    if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+                    Log.printStackTrace(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆乐园抽奖调用失败", t)
+                    ""
+                }
+                val response = parseResponse(raw)
+                val accepted = response?.let(::isSuccess) == true
+                val after = if (accepted) queryGameCenterState() else null
+                val updated = after?.drawRights
+                if (updated != null &&
+                    (rights?.has("quotaCanUse") == true && updated.has("quotaCanUse") && updated.optInt("quotaCanUse") < quota ||
+                        rights?.has("usedQuota") == true && updated.has("usedQuota") && updated.optInt("usedQuota") > used)
+                ) {
+                    progressed = true
+                    before = after
+                    continue
+                }
+                if (ApplicationHookConstants.isOffline() || !RpcDailyCircuit.isCurrent(identity) ||
+                    !TimeUtil.isSameDay(startedAt, System.currentTimeMillis())
+                ) return GoldenBeanGameFlowResult(false, progressed, blocked = true)
+                Log.error(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆乐园抽奖失败或权益回查未推进 raw=$raw")
+                AccountSessionCoordinator.withCurrentSession(identity) {
+                    TaskBlacklist.addToBlacklist(GOLDEN_BEAN_BLACKLIST_MODULE, drawKey, "金豆乐园抽奖")
+                }
+                failed = true
+                drawBlocked = true
+                if (accepted) {
+                    before = after
+                    continue
                 }
             }
 
-            override fun hasProgress(previous: TaskFlowItem, current: TaskFlowItem): Boolean =
-                previous.current != null && current.current != null && current.current > previous.current
+            val remainingDraws = if (drawBlocked) 0 else (limit - used - quota).coerceAtLeast(0)
+            val candidates = before.candidates
+            val candidate = candidates.firstOrNull {
+                "gameCenter:${it.key}" !in blacklist &&
+                    (it.hasPendingReward || remainingDraws > 0) &&
+                    resolveGoldenBeanGameTask(it) != null && "${it.key}:${it.snapshotKey}" !in attemptedActions
+            } ?: return GoldenBeanGameFlowResult(
+                completed = !failed && (rights == null || limit <= 0 || used >= limit || drawBlocked),
+                progressed = progressed,
+                blocked = failed,
+            )
 
-            override fun isPendingActionResolved(
-                item: TaskFlowItem,
-                action: TaskFlowAction,
-                response: JSONObject,
-                items: List<TaskFlowItem>,
-                submitted: JSONObject?,
-            ): Boolean? {
-                val updated = items.firstOrNull { it.id == item.id } ?: return false
-                return hasProgress(item, updated) ||
-                    item.id == "draw" && updated.progress.toInt() < item.progress.toInt()
-            }
-
-            override fun blacklistKey(item: TaskFlowItem, action: TaskFlowAction) = "gameCenter:${item.id}"
-
-            override fun mapPhase(item: TaskFlowItem): TaskFlowPhase {
-                if (item.status == "DONE") return TaskFlowPhase.TERMINAL
-                if (item.id == "draw") return TaskFlowPhase.READY_TO_COMPLETE
-                val candidate = candidates.firstOrNull { it.key == item.id } ?: return TaskFlowPhase.UNKNOWN
-                return when (GameCenterPlayRpcCall.resolveTaskAction(candidate.rawBenefit, candidate.rawGame).action) {
-                    GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT,
-                    GameCenterPlayRpcCall.TaskAction.DURATION_ONLY,
-                    GameCenterPlayRpcCall.TaskAction.CLICK_THEN_DURATION,
-                    GameCenterPlayRpcCall.TaskAction.EXTERNAL_BROWSE -> TaskFlowPhase.READY_TO_COMPLETE
-                    else -> TaskFlowPhase.BUSINESS_ACTION
-                }
-            }
-
-            override fun complete(item: TaskFlowItem): TaskFlowActionResult {
-                if (item.id == "draw") {
-                    val response = parseResponse(GoldenBeanRpcCall.drawGameCenterAward())
-                        ?: return emptyResponseFailure(item, "drawGameCenterAward")
-                    return actionResult(item, response, "drawGameCenterAward").copy(progressChanged = false)
-                }
-                val candidate = candidates.firstOrNull { it.key == item.id } ?: return TaskFlowActionResult.defer(
-                    DeferredReason.PREREQUISITE_PENDING, "当前列表已无该游戏任务",
-                ).copy(submissionStarted = false)
-                val result = kotlinx.coroutines.runBlocking {
-                    GameCenterPlayRpcCall.advanceTask(
-                        "goldenGameCenter:${item.id}:${item.progress}",
-                        GameCenterPlayRpcCall.resolveTaskAction(candidate.rawBenefit, candidate.rawGame),
-                        candidate.rawBenefit, candidate.rawGame, channel = GOLDEN_BEAN_GAME_CHANNEL,
-                        detail = "taskId=${candidate.taskId}", logger = Log::goldenBean,
-                        confirmProgress = {
-                            val response = query()
-                            if (!isQuerySuccess(response)) null else {
-                                val current = extractItems(response).firstOrNull { it.id == item.id }
-                                current?.let { hasProgress(item, it) }
+            val attemptKey = "${candidate.key}:${candidate.snapshotKey}"
+            attemptedActions += attemptKey
+            val gameTask = requireNotNull(resolveGoldenBeanGameTask(candidate))
+            var refreshed: GoldenBeanGameState? = null
+            val result = try {
+                LeyuanGameTask.advance(
+                    gameTask, candidate.rawBenefit, candidate.rawGame,
+                    channel = GOLDEN_BEAN_GAME_CHANNEL, detail = "taskId=${candidate.taskId}",
+                    logger = Log::goldenBean,
+                    confirmProgress = {
+                        queryGameCenterState()?.also { refreshed = it }?.let { state ->
+                            val current = state.candidates.firstOrNull { it.key == candidate.key }
+                            val quotaNow = state.drawRights?.optInt("quotaCanUse", -1) ?: -1
+                            val usedNow = state.drawRights?.optInt("usedQuota", -1) ?: -1
+                            when {
+                                rights?.has("quotaCanUse") == true && quotaNow > quota ||
+                                    rights?.has("usedQuota") == true && usedNow > used -> true
+                                current == null -> null
+                                current.rightTimes > candidate.rightTimes ||
+                                    current.taskStatus != candidate.taskStatus &&
+                                    current.taskStatus in setOf("FINISHED", "RECEIVED") -> true
+                                else -> false
                             }
-                        },
-                    )
-                }
-                return if (result.success && result.submissionStarted != false) result.copy(progressChanged = false) else result
+                        }
+                    },
+                )
+            } catch (t: Exception) {
+                if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+                Log.printStackTrace(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆乐园任务调用失败 taskId=${candidate.taskId}", t)
+                TaskFlowActionResult.failure(TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = t.message.orEmpty())
             }
+            if (ApplicationHookConstants.isOffline() || !RpcDailyCircuit.isCurrent(identity) ||
+                !TimeUtil.isSameDay(startedAt, System.currentTimeMillis())
+            ) return GoldenBeanGameFlowResult(false, progressed, blocked = true)
+            if (result.failureType == TaskRpcFailureType.TERMINAL_DONE) {
+                progressed = true
+                Log.goldenBean("金豆乐园任务已处理 taskId=${candidate.taskId} code=${result.code} ${result.message}")
+            } else if (result.failureType == null && result.progressChanged &&
+                (result.success || result.deferredReason == DeferredReason.STATE_CONFIRMATION)
+            ) {
+                attemptedActions.remove(attemptKey)
+                progressed = true
+            } else if (result.failureType != null || result.deferredReason == DeferredReason.STATE_CONFIRMATION ||
+                result.submissionStarted == true
+            ) {
+                failed = true
+                Log.error(GOLDEN_BEAN_BLACKLIST_MODULE,
+                    "金豆乐园任务失败或回查未达到业务进度 taskId=${candidate.taskId} code=${result.code} " +
+                        "${result.message} ${result.detail} raw=${result.raw}")
+                AccountSessionCoordinator.withCurrentSession(identity) {
+                    TaskBlacklist.addToBlacklist(GOLDEN_BEAN_BLACKLIST_MODULE, "gameCenter:${candidate.key}", candidate.title)
+                }
+            }
+            if (result.stopCurrentRound) return GoldenBeanGameFlowResult(false, progressed, blocked = true)
+            if (result.refreshAfterAction) before = refreshed ?: queryGameCenterState()
+        }
+        return GoldenBeanGameFlowResult(false, progressed, blocked = true)
+    }
 
-            override fun logInfo(message: String) = Log.goldenBean(message)
-            override fun logError(message: String) = Log.error(GOLDEN_BEAN_BLACKLIST_MODULE, message)
-        }, executionState = executionState).run()
-        return GoldenBeanGameFlowResult(result.completed, result.progressed, result.failureCount > 0 || result.interrupted)
+    private fun queryGameCenterState(): GoldenBeanGameState? {
+        val response = try {
+            parseResponse(GoldenBeanRpcCall.queryGameList())
+        } catch (t: Exception) {
+            if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+            Log.printStackTrace(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆乐园游戏列表调用失败", t)
+            return null
+        }
+        if (response == null || !isSuccess(response)) {
+            Log.error(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆乐园游戏列表查询失败 raw=${response ?: "EMPTY"}")
+            return null
+        }
+        return GoldenBeanGameState(
+            drawRights = findObjectByKey(response, "gameCenterDrawRights"),
+            candidates = GameCenterPlayRpcCall.collectDeliveryBenefitCandidates(response),
+        )
     }
 
     private fun findObjectByKey(
@@ -900,6 +940,9 @@ internal object GoldenBeanTreasureSupport {
 
             else -> null
         }
+
+    private fun resolveGoldenBeanGameTask(candidate: GameCenterPlayRpcCall.DeliveryBenefitCandidate): GameTask? =
+        GameCenterPlayRpcCall.resolveTaskAction(candidate.rawBenefit, candidate.rawGame, leyuan = true).mappedTask
 
     internal fun runMiner(): Boolean {
         val indexResponse = parseResponse(GoldenBeanRpcCall.minerIndex())

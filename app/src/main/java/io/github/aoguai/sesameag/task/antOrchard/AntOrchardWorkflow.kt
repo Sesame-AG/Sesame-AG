@@ -4,7 +4,6 @@ package io.github.aoguai.sesameag.task.antOrchard
 import io.github.aoguai.sesameag.data.Status
 import io.github.aoguai.sesameag.data.StatusFlags
 import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
-
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.TaskBlacklist
 import org.json.JSONObject
@@ -25,6 +24,7 @@ internal suspend fun AntOrchard.runOrchardRewardWorkflow(
     }
 
     extraInfoGet("entry")
+    orchardSpreadManure(dailyState, useExistingManureOnly = true)
 
     doOrchardGameCenterTasks()
 

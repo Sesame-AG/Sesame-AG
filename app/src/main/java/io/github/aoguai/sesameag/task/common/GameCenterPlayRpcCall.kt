@@ -127,7 +127,7 @@ object GameCenterPlayRpcCall {
             }.distinct()
     }
 
-    fun describeTask(vararg roots: JSONObject?): GameTaskDescriptor {
+    fun describeTask(vararg roots: JSONObject?, leyuan: Boolean = false): GameTaskDescriptor {
         val rootObjects = roots.filterNotNull()
         val objects = collectTaskObjects(rootObjects)
         val urlParameters = collectTaskUrlParameters(objects)
@@ -161,7 +161,7 @@ object GameCenterPlayRpcCall {
             objects.any { objectValue ->
                 objectValue.optString("gameAppId").isNotBlank() ||
                     objectValue.optString("game_id").isNotBlank() ||
-                    (objectValue.optString("appId").isNotBlank() && objectValue.optJSONArray("deliveryBenefitList") != null) ||
+                    (!leyuan && objectValue.optString("appId").isNotBlank() && objectValue.optJSONArray("deliveryBenefitList") != null) ||
                     objectValue.optString("type") in setOf("GAME_ZH", "GAME_MULTI_STAGE", "nongchangleyuan") ||
                     objectValue.optString("categorizationSecondLevel")
                     .equals("Game", ignoreCase = true) ||
@@ -170,7 +170,7 @@ object GameCenterPlayRpcCall {
                         ?.equals("Game", ignoreCase = true) == true
             }
         val contract = if (isGameTask && (gameTaskType.isBlank() || gameTaskType.equals("shichang", ignoreCase = true))) {
-            resolveContractFrom(objects, urlParameters, gameAppId, source)
+            resolveContractFrom(objects, urlParameters, gameAppId, source, leyuan)
         } else null
         return GameTaskDescriptor(
             roots = rootObjects,
@@ -189,9 +189,10 @@ object GameCenterPlayRpcCall {
         vararg roots: JSONObject?,
         clickBeforeDuration: Boolean = false,
         directFinishSupported: Boolean = false,
+        leyuan: Boolean = false,
     ): TaskActionDecision {
-        val descriptor = describeTask(*roots)
-        if (descriptor.externalGameCenterUrl != null || descriptor.urlParameters["themeId"] == "sceneGame") {
+        val descriptor = describeTask(*roots, leyuan = leyuan)
+        if (!leyuan && (descriptor.externalGameCenterUrl != null || descriptor.urlParameters["themeId"] == "sceneGame")) {
             return TaskActionDecision(TaskAction.EXTERNAL_BROWSE, reason = "game center browse contract")
         }
         if (!descriptor.isGameTask) {
@@ -351,12 +352,16 @@ object GameCenterPlayRpcCall {
     fun receiveLadderTaskPrize(task: JSONObject, mainActivityId: String, prizeId: String): FloatingBallAck =
         requestAck(
             "com.alipay.gamecenteruprod.biz.rpc.receiveLadderTaskPrize",
-            JSONObject().put("activityId", task.getString("activityId"))
-                .put("appId", task.getString("appId"))
-                .put("mainActivityId", mainActivityId)
-                .put("prizeId", prizeId)
-                .put("taskIndex", task.getInt("taskIndex"))
-                .put("taskModuleType", task.getString("taskModuleType")),
+            JSONObject().apply {
+                if (task.optString("taskModuleType") != "UNDERTAKE_TASK") {
+                    put("activityId", task.getString("activityId"))
+                }
+                put("appId", task.getString("appId"))
+                    .put("mainActivityId", mainActivityId)
+                    .put("prizeId", prizeId)
+                    .put("taskIndex", task.getInt("taskIndex"))
+                    .put("taskModuleType", task.getString("taskModuleType"))
+            },
         )
 
     fun directFinishDecision(reason: String): TaskActionDecision =
@@ -662,6 +667,7 @@ object GameCenterPlayRpcCall {
         urlParameters: Map<String, String>,
         gameAppId: String,
         source: String,
+        leyuan: Boolean,
     ): Contract? {
         val seconds = objects.asSequence().flatMap { value ->
             sequenceOf(
@@ -677,9 +683,10 @@ object GameCenterPlayRpcCall {
             .map { it.optLong("vstTime", 0L) }
             .firstOrNull { it > 0L }
             ?.let { durationMillis ->
-                ((durationMillis - 1L) / 1000L + 1L)
-                    .takeIf { it <= Int.MAX_VALUE.toLong() }
-                    ?.toInt()
+                val secondsRequired = (durationMillis - 1L) / 1000L + 1L
+                // 乐园按原协议在向上取整后多报一秒。
+                val playSeconds = if (leyuan) secondsRequired + 1L else secondsRequired
+                playSeconds.takeIf { it <= Int.MAX_VALUE.toLong() }?.toInt()
             }
             ?: urlParameters.valuesFor("browseSeconds", "playTime", "timeCount", "floatBallDuration", "requiredDuration", "duration")
                 .mapNotNull { it.toIntOrNull()?.takeIf { seconds -> seconds > 0 } }
