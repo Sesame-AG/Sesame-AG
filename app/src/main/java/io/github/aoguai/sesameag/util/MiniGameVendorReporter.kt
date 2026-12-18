@@ -192,6 +192,52 @@ object MiniGameVendorReporter {
             if (game.sdk == "flourish" && gameSession?.credentials?.get("channel_params").isNullOrEmpty()) {
                 return state.result(false, "当前账号的角色上下文尚未取得，请进入${meta.name}完成一次游戏动作后重试", ROLE_CONTEXT_MISSING)
             }
+            if (game.sdk == "shryou" && gameSession?.credentials?.get("uid").isNullOrEmpty()) {
+                return state.result(false, "当前账号缺少游戏角色信息", ROLE_CONTEXT_MISSING)
+            }
+            if (game.sdk == "jingyou" && (param(appId, "sdkAppId").isEmpty() || meta.channelId.isEmpty())) {
+                return state.result(false, "jingyou 缺少已确认的 SDK 应用和渠道参数", TaskRpcFailureType.NON_RETRYABLE_INVALID.name)
+            }
+            // 先确认本地有对应处理，未适配的游戏不申请授权码、不发起厂商登录。
+            val report: (String, MutableMap<String, String>) -> Boolean = when (game.sdk) {
+                "haligame" -> ({ authCode, headers -> reportHaligame(meta, appId, action, authCode, gameSession, headers) })
+                "dianwanshidai" -> ({ authCode, headers -> reportDianwanshidai(meta, appId, action, authCode, headers) })
+                "yyxxgame" -> ({ _, headers -> reportYyxx(meta, appId, action, headers) })
+                "nebula737" -> ({ authCode, headers -> reportNebula(meta, appId, action, authCode, headers) })
+                "cpchxapi" -> ({ authCode, headers -> reportCpchx(meta, appId, action, authCode, headers) })
+                "hnycgames" -> ({ authCode, headers -> reportHnyc(meta, action, authCode, headers) })
+                "dianli100" -> ({ authCode, headers -> reportDianli100(meta, appId, action, authCode, headers) })
+                "tomato" -> ({ authCode, headers -> reportTomato(meta, appId, action, authCode, headers) })
+                "raiyantway" -> ({ authCode, headers -> reportRaiyantway(meta, appId, action, authCode, headers) })
+                "flourish" -> ({ authCode, headers -> reportFlourish(meta, appId, action, authCode, gameSession!!, headers) })
+                "devourad" -> ({ authCode, headers -> reportDevourad(meta, appId, action, authCode, headers) })
+                "microfun" -> ({ authCode, headers -> reportMicrofun(meta, appId, action, authCode, headers) })
+                "qufang" -> ({ authCode, headers -> reportQufang(meta, appId, action, authCode, headers) })
+                "qmhd87" -> ({ authCode, headers -> reportQmhd87(meta, appId, action, authCode, headers) })
+                "lumosfun" -> ({ authCode, headers -> reportLumosfun(meta, appId, action, authCode, headers) })
+                "mmhygame" -> ({ authCode, headers -> reportMmhygame(meta, appId, action, authCode, headers) })
+                "trueplay" -> ({ authCode, headers -> reportTrueplay(meta, appId, action, authCode, headers) })
+                "igame58", "aaIgame58" -> ({ authCode, headers -> reportIgame58(meta, appId, action, authCode, headers) })
+                "beautifulgarden" -> ({ authCode, headers -> reportMoxigame(meta, appId, action, authCode, headers) })
+                "sheep" -> ({ authCode, headers -> reportSheep(meta, appId, action, authCode, headers) })
+                "vigame" -> ({ authCode, headers -> reportVigame(meta, appId, action, authCode, headers) })
+                "soulgame" -> ({ authCode, headers -> reportSoulgame(meta, appId, action, authCode, headers) })
+                "qxygame" -> ({ authCode, headers -> reportQxygame(meta, appId, action, authCode, headers) })
+                "mihuangame" -> ({ authCode, headers -> reportMihuangame(meta, appId, action, authCode, headers) })
+                "d3games" -> ({ authCode, headers -> reportD3games(meta, appId, action, authCode, headers) })
+                "flysheeep" -> ({ authCode, headers -> reportFlysheep(meta, appId, action, authCode, headers) })
+                "ultralisk" -> ({ authCode, headers -> reportUltralisk(meta, appId, action, authCode, headers) })
+                "jingyou" -> ({ authCode, headers -> reportJingyou(meta, appId, action, authCode, headers) })
+                "askb48" -> ({ authCode, headers -> reportAskb48(meta, appId, action, authCode, headers) })
+                "xwz" -> ({ authCode, headers -> reportXwz(meta, appId, action, authCode, headers) })
+                "tuyoo" -> ({ authCode, headers -> loginTuyoo(meta, appId, authCode, headers) })
+                "yxmys" -> ({ authCode, headers -> loginYxmys(meta, appId, authCode, headers) })
+                "shryou" -> ({ _, headers -> reportShryou(meta, appId, action, gameSession, headers) })
+                else -> return Result(
+                    success = false, message = "当前版本未适配${game.title}的厂商动作", raw = "",
+                    code = TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE.name, stopCurrentRound = false, writeStarted = false,
+                )
+            }
             val authCode = if (game.sdk == "yyxxgame" || game.sdk == "shryou" || hasIdentity) ""
                 else AuthCodeHelper.getAuthCode(appId).orEmpty()
             state.requireCurrent()
@@ -200,44 +246,7 @@ object MiniGameVendorReporter {
                 return state.result(false, "厂商登录失败：授权码为空")
             }
             val headers = baseHeaders(meta, appId)
-            val success = when (game.sdk) {
-                "haligame" -> reportHaligame(meta, appId, action, authCode, gameSession, headers)
-                "dianwanshidai" -> reportDianwanshidai(meta, appId, action, authCode, headers)
-                "yyxxgame" -> reportYyxx(meta, appId, action, headers)
-                "nebula737" -> reportNebula(meta, appId, action, authCode, headers)
-                "cpchxapi" -> reportCpchx(meta, appId, action, authCode, headers)
-                "hnycgames" -> reportHnyc(meta, action, authCode, headers)
-                "dianli100" -> reportDianli100(meta, appId, action, authCode, headers)
-                "tomato" -> reportTomato(meta, appId, action, authCode, headers)
-                "raiyantway" -> reportRaiyantway(meta, appId, action, authCode, headers)
-                "flourish" -> reportFlourish(meta, appId, action, authCode, gameSession!!, headers)
-                "devourad" -> reportDevourad(meta, appId, action, authCode, headers)
-                "microfun" -> reportMicrofun(meta, appId, action, authCode, headers)
-                "qufang" -> reportQufang(meta, appId, action, authCode, headers)
-                "qmhd87" -> reportQmhd87(meta, appId, action, authCode, headers)
-                "lumosfun" -> reportLumosfun(meta, appId, action, authCode, headers)
-                "mmhygame" -> reportMmhygame(meta, appId, action, authCode, headers)
-                "trueplay" -> reportTrueplay(meta, appId, action, authCode, headers)
-                "igame58", "aaIgame58" -> reportIgame58(meta, appId, action, authCode, headers)
-                "beautifulgarden" -> reportMoxigame(meta, appId, action, authCode, headers)
-                "sheep" -> reportSheep(meta, appId, action, authCode, headers)
-                "vigame" -> reportVigame(meta, appId, action, authCode, headers)
-                "soulgame" -> reportSoulgame(meta, appId, action, authCode, headers)
-                "qxygame" -> reportQxygame(meta, appId, action, authCode, headers)
-                "mihuangame" -> reportMihuangame(meta, appId, action, authCode, headers)
-                "d3games" -> reportD3games(meta, appId, action, authCode, headers)
-                "flysheeep" -> reportFlysheep(meta, appId, action, authCode, headers)
-                "ultralisk" -> reportUltralisk(meta, appId, action, authCode, headers)
-                "jingyou" -> reportJingyou(meta, appId, action, authCode, headers)
-                "askb48" -> reportAskb48(meta, appId, action, authCode, headers)
-                "xwz" -> reportXwz(meta, appId, action, authCode, headers)
-                "tuyoo" -> loginTuyoo(meta, appId, authCode, headers)
-                "yxmys" -> loginYxmys(meta, appId, authCode, headers)
-                "shryou" -> reportShryou(meta, appId, action, gameSession, headers)
-                else -> return state.result(
-                    false, "厂商动作协议尚未实现：${game.sdk}", TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE.name,
-                )
-            }
+            val success = report(authCode, headers)
             state.requireCurrent()
             return state.result(success, if (success) "" else "厂商登录或上报失败")
         } catch (e: CancellationException) {
@@ -1435,7 +1444,6 @@ object MiniGameVendorReporter {
     private fun reportJingyou(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
         val sdkAppId = param(appId, "sdkAppId")
         val channelId = param(appId, "channelId")
-        require(sdkAppId.isNotEmpty() && channelId.isNotEmpty()) { "jingyou 缺少已确认的 SDK 应用和渠道参数" }
         val uid = UserMap.currentUid.orEmpty()
         require(uid.isNotEmpty()) { "jingyou 缺少当前账号" }
         val deviceId = "1795" + md5("jingyou|$uid").take(28)
@@ -1593,7 +1601,6 @@ object MiniGameVendorReporter {
 
     private fun reportShryou(meta: Meta, appId: String, action: String, session: GameSession.Snapshot?, headers: Map<String, String>): Boolean {
         val uid = session?.credentials?.get("uid").orEmpty()
-        if (uid.isEmpty()) throw IllegalStateException("请进入${meta.name}完成一次动作，以取得当前账号的游戏会话")
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date())
         val body = JSONObject().put("game", param(appId, "game")).put("uid", uid).put("action_code", action)
             .put("action_finish_date", now).put("action_finish_channel", meta.channel)
