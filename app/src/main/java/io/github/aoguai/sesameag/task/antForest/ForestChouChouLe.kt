@@ -394,7 +394,7 @@ class ForestChouChouLe(private val charityWaterEnabled: Boolean = false) {
             }
         }
 
-        override fun isUnresolvedWhenSkipped(item: TaskFlowItem): Boolean = mapPhase(item) != TaskFlowPhase.TERMINAL
+        override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>): Boolean = mapPhase(item) != TaskFlowPhase.TERMINAL
 
         override fun extractItems(response: JSONObject): List<TaskFlowItem> {
             val taskList = response.optJSONArray("taskInfoList") ?: return emptyList()

@@ -452,8 +452,8 @@ class YouthPrivilege : ModelTask() {
             return true
         }
 
-        override fun isUnresolvedWhenSkipped(item: TaskFlowItem): Boolean =
-            !isBlacklisted(item) &&
+        override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>): Boolean =
+            !isBlacklisted(item, autoBlacklist) &&
                 item.status != STATUS_COMPLETE && item.actionType != ACTION_DO_NOTHING
 
         override fun signup(item: TaskFlowItem): TaskFlowActionResult =

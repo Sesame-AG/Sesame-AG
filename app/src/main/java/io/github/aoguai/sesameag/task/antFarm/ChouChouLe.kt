@@ -301,7 +301,7 @@ class ChouChouLe {
 
                 override fun shouldSkip(item: TaskFlowItem) = receiveOnly && item.status != "FINISHED"
 
-                override fun isUnresolvedWhenSkipped(item: TaskFlowItem) = item.status != "RECEIVED"
+                override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>) = item.status != "RECEIVED"
 
                 override fun complete(item: TaskFlowItem): TaskFlowActionResult =
                     doChouTask(drawType, currentTasks.getValue(item))

@@ -110,20 +110,25 @@ object TaskBlacklist {
     fun isTaskInBlacklist(
         moduleName: String?,
         taskInfo: String?,
-    ): Boolean = findMatch(moduleName, taskInfo) != null
+        autoBlacklist: Set<String>? = null,
+    ): Boolean = findMatch(moduleName, taskInfo, autoBlacklist) != null
 
     /** 返回实际命中条目及存储来源，供任务流记录一次诊断。 */
-    fun findMatch(moduleName: String?, taskInfo: String?): Pair<String, String>? {
+    fun findMatch(moduleName: String?, taskInfo: String?, autoBlacklist: Set<String>? = null): Pair<String, String>? {
         if (moduleName.isNullOrBlank() || taskInfo.isNullOrBlank()) return null
         relatedModuleNames(moduleName).forEach { name ->
             DEFAULT_BLACKLIST[name]?.firstOrNull { isMatch(taskInfo, it) }?.let {
                 return "默认" to it
             }
         }
-        val dailyBlacklist = getDailyBlacklist()
-        return collectModuleBlacklist(dailyBlacklist.modules, moduleName).firstOrNull { taskInfo == it }?.let {
-            "自动（当日，${dailyBlacklist.date}）" to it
+        // 任务流已经按账号、自然日和模块别名读取；空集合也代表一次有效读取。
+        if (autoBlacklist != null) {
+            if (taskInfo !in autoBlacklist) return null
+            return "自动（当日，${TimeUtil.getDateStr2()}）" to taskInfo
         }
+        val dailyBlacklist = getDailyBlacklist()
+        if (taskInfo !in collectModuleBlacklist(dailyBlacklist.modules, moduleName)) return null
+        return "自动（当日，${dailyBlacklist.date}）" to taskInfo
     }
 
     /**
@@ -189,7 +194,8 @@ object TaskBlacklist {
         }
     }
 
-    private fun addBlacklistEntry(moduleName: String, taskId: String): Boolean {
+    // 按原键保存当日停止记录。已受理待确认的动作只防重，不输出任务失败或整项拉黑。
+    internal fun addBlacklistEntry(moduleName: String, taskId: String): Boolean {
         val canonicalName = canonicalModuleName(moduleName)
         return try {
             var added = false

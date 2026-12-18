@@ -312,7 +312,7 @@ private class LoveChickenTaskAdapter(
     override fun shouldSkip(item: TaskFlowItem) = mapPhase(item) == TaskFlowPhase.REWARD_READY &&
         (execution.tasks.has(pendingKey(item)) || actionKey(item, TaskFlowAction.RECEIVE) in execution.attemptedTasks ||
             execution.isBlocked(actionKey(item, TaskFlowAction.RECEIVE)))
-    override fun isUnresolvedWhenSkipped(item: TaskFlowItem) = true
+    override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>) = true
 
     override fun extractItems(response: JSONObject): List<TaskFlowItem> {
         if (System.currentTimeMillis() >= snapshot.finalSettlementMs &&

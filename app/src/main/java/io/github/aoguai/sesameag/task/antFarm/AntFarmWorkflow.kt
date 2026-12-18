@@ -41,7 +41,8 @@ internal suspend fun AntFarm.runFarmTaskWorkflow(
     tc: TimeCounter,
     userId: String?,
 ): TaskFlowRunResult {
-    receiveFarmAwards()
+    // 开启日常任务时，紧接着的大厨任务流本身会先处理待领食材。
+    receiveFarmAwards(includeKitchen = doFarmTask?.value != true)
     if (ApplicationHookConstants.isOffline()) {
         return TaskFlowRunResult(completed = false, progressed = false, stopped = false, rounds = 0, interrupted = true)
     }
@@ -358,11 +359,12 @@ internal suspend fun AntFarm.runFarmResourceWork(
     if (ApplicationHookConstants.isOffline()) return false
     receiveToolTaskReward()
     if (ApplicationHookConstants.isOffline()) return false
+    var farmTasks: JSONObject? = null
     if (!dailyTasksScanned) {
-        progressed = receiveFarmAwards()
+        progressed = receiveFarmAwards { farmTasks = it }
         if (ApplicationHookConstants.isOffline()) return progressed
     }
-    progressed = handleMultiStageTasksLoop() || progressed
+    progressed = handleMultiStageTasksLoop(initialResponse = farmTasks) || progressed
     if (ApplicationHookConstants.isOffline()) return progressed
     var statusFailure: TaskFlowActionResult? = null
     syncAnimalStatus(ownerFarmId) { statusFailure = it }
@@ -424,8 +426,9 @@ internal suspend fun AntFarm.runFarmResourceWork(
         cooked = true
         ingredientsChecked = false
         if (AntFarm.foodStock < beforeCook && unreceiveTaskAward > 0) {
-            val received = receiveFarmAwards(includeKitchen = false)
-            if (received && !ApplicationHookConstants.isOffline()) handleMultiStageTasksLoop()
+            var afterCook: JSONObject? = null
+            val received = receiveFarmAwards(includeKitchen = false) { afterCook = it }
+            if (received && !ApplicationHookConstants.isOffline()) handleMultiStageTasksLoop(initialResponse = afterCook)
         }
     }
     if (ApplicationHookConstants.isOffline()) return progressed
@@ -436,10 +439,16 @@ internal suspend fun AntFarm.runFarmResourceWork(
     if (!ApplicationHookConstants.isOffline() && (cooked && !ingredientsChecked || allowSnackExchangeAtEnd ||
         includeGames && recordFarmGame?.value == true)
     ) {
-        val received = receiveFarmAwards(allowSnackExchange = allowSnackExchangeAtEnd)
+        var afterAwards: JSONObject? = null
+        val received = receiveFarmAwards(
+            allowSnackExchange = allowSnackExchangeAtEnd,
+            includeKitchen = cooked && !ingredientsChecked || includeGames && recordFarmGame?.value == true,
+        ) { afterAwards = it }
         progressed = progressed || received
         if (!ApplicationHookConstants.isOffline() && (received || allowSnackExchangeAtEnd)) {
-            progressed = handleMultiStageTasksLoop(allowSnackExchange = allowSnackExchangeAtEnd) || progressed
+            progressed = handleMultiStageTasksLoop(
+                allowSnackExchange = allowSnackExchangeAtEnd, initialResponse = afterAwards,
+            ) || progressed
             if (shouldHireAnimalNow() && !ApplicationHookConstants.isOffline()) {
                 progressed = runHireAnimalFeedTaskFlow(allowSnackExchangeAtEnd, receiveOnly = true) || progressed
             }

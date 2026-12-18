@@ -3825,7 +3825,7 @@ modelFields.addField(
 
         override fun shouldSkip(item: TaskFlowItem) = receiveOnly && mapPhase(item) != TaskFlowPhase.REWARD_READY
 
-        override fun isUnresolvedWhenSkipped(item: TaskFlowItem) = mapPhase(item) != TaskFlowPhase.TERMINAL
+        override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>) = mapPhase(item) != TaskFlowPhase.TERMINAL
 
         override fun complete(item: TaskFlowItem): TaskFlowActionResult {
             val farm = enterFarm() ?: return TaskFlowActionResult.failure(
@@ -4287,8 +4287,8 @@ modelFields.addField(
             return false
         }
 
-        override fun isBlacklisted(item: TaskFlowItem): Boolean {
-            val blacklisted = mapPhase(item) != TaskFlowPhase.REWARD_READY && super<TaskFlowAdapter>.isBlacklisted(item)
+        override fun isBlacklisted(item: TaskFlowItem, autoBlacklist: Set<String>?): Boolean {
+            val blacklisted = mapPhase(item) != TaskFlowPhase.REWARD_READY && super<TaskFlowAdapter>.isBlacklisted(item, autoBlacklist)
             if (blacklisted) {
                 logFarmTaskDecisionOnce(item, "已在黑名单中，跳过处理")
             }
@@ -4454,6 +4454,7 @@ modelFields.addField(
     internal suspend fun handleMultiStageTasksLoop(
         isManual: Boolean = false,
         allowSnackExchange: Boolean = false,
+        initialResponse: JSONObject? = null,
     ): Boolean {
         if (!isManual && Status.hasFlagToday(StatusFlags.FLAG_FARM_MULTI_STAGE_TASK_FINISHED)) {
             return false
@@ -4462,7 +4463,7 @@ modelFields.addField(
             Log.record(TAG, "${if (isManual) "手动" else "自动"}多阶段任务补全循环开始...")
             return TaskFlowEngine(
                 FarmMultiStageTaskFlowAdapter(isManual, allowSnackExchange), roundSleepMs = 680L, executionState = farmTaskExecutionState,
-            ).run().progressed
+            ).run(initialResponse).progressed
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -4574,7 +4575,7 @@ modelFields.addField(
             mapPhase(item) != TaskFlowPhase.REWARD_READY &&
                 Status.hasFlagToday(StatusFlags.FLAG_FARM_TASK_LIMIT_PREFIX + item.type)
 
-        override fun isUnresolvedWhenSkipped(item: TaskFlowItem): Boolean = mapPhase(item) != TaskFlowPhase.TERMINAL
+        override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>): Boolean = mapPhase(item) != TaskFlowPhase.TERMINAL
 
         override fun blacklistKey(item: TaskFlowItem, action: TaskFlowAction): String {
             if (action != TaskFlowAction.RECEIVE) return super.blacklistKey(item, action)
@@ -5064,6 +5065,7 @@ modelFields.addField(
         allowSnackExchange: Boolean = false,
         sleepPreparation: Boolean = false,
         includeKitchen: Boolean = true,
+        onUnchangedList: ((JSONObject) -> Unit)? = null,
     ): Boolean {
         val session = AccountSessionCoordinator.currentSession() ?: return false
         val identity = AccountSessionIdentity(session.userId, session.sessionEpoch)
@@ -5140,7 +5142,7 @@ modelFields.addField(
                             "ALLPURPOSE" -> {
                                 val taskId = task.optString("taskId").trim()
                                 if (taskId.isBlank()) {
-                                    Log.error(TAG, "庄园饲料奖励缺少taskId，保留后续人工核查：$task")
+                                    Log.error(TAG, "庄园饲料奖励缺少taskId，保留后续人工核查")
                                 } else {
                                     val awardKey = if (task.optInt("rightsTimesLimit") > 1) "award:$taskId:${task.optInt("rightsTimes")}" else "award:$taskId"
                                     if (awardKey !in farmTaskExecutionState.executedActionKeys && awardKey !in blacklist) unreceivedTasks.add(task)
@@ -5235,7 +5237,7 @@ modelFields.addField(
                             val memo = extractFarmRpcMessage(receiveTaskAwardjo)
                             val detail = "module=$farmTaskBlacklistModule taskId=$taskId taskName=$taskTitle " +
                                 "action=receiveAward rpc=AntFarmRpcCall.receiveFarmTaskAward " +
-                                "code=${resultCode.ifBlank { "UNKNOWN" }} msg=$memo raw=$receiveTaskAwardjo"
+                                "code=${resultCode.ifBlank { "UNKNOWN" }} msg=$memo"
                             when (failureType) {
                                 TaskRpcFailureType.TERMINAL_DONE -> {
                                     Log.farm("庄园任务[$taskTitle] classification=TERMINAL_DONE decision=MARK_HANDLED $detail")
@@ -5259,6 +5261,12 @@ modelFields.addField(
                                 }
                             }
                         }
+                    }
+                    if (onUnchangedList != null && !doubleCheck && cuisineTasks.isEmpty() && unreceivedTasks.isEmpty() &&
+                        (signList == null || Status.hasFlagToday(StatusFlags.FLAG_FARM_SIGNED))
+                    ) {
+                        TaskExecutionReport.current()?.ensureCurrent(identity.userId)
+                        onUnchangedList(jo)
                     }
                 } else {
                     if (!ApplicationHookConstants.isOffline()) TaskExecutionReport.current()?.recordException()

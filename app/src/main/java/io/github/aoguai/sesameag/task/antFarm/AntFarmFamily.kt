@@ -452,7 +452,8 @@ data object AntFarmFamily {
                     return
                 }
 
-                runFamilyTaskFlow(taskState)
+                // 未选择家庭互动时，保留下方一次任务处理和奖励回查即可。
+                if (!familyOptions.value.isNullOrEmpty()) runFamilyTaskFlow(taskState)
                 if (assignFamilyMemberInfo != null &&
                     hasFamilyOption(familyOptions, "assignRights")
                 ) {

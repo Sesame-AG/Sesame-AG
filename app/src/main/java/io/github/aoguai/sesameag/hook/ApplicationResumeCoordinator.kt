@@ -3,7 +3,6 @@ package io.github.aoguai.sesameag.hook
 import io.github.aoguai.sesameag.hook.keepalive.PersistentReconcileMode
 import io.github.aoguai.sesameag.hook.keepalive.UnifiedScheduler
 import io.github.aoguai.sesameag.task.ModelTask
-import io.github.aoguai.sesameag.util.DataStore
 import io.github.aoguai.sesameag.util.Log.record
 import io.github.aoguai.sesameag.util.Notify
 import io.github.aoguai.sesameag.util.Notify.updateRunningStatus
@@ -12,7 +11,6 @@ internal object ApplicationResumeCoordinator {
     private const val TAG = ApplicationHook.TAG
     private const val AUTH_LIKE_AUTO_RECOVER_GUARD_MS: Long = 1500L
     private const val MODULE_FOREGROUND_RESUME_GUARD_MS: Long = 15_000L
-    private const val TARGET_APP_FOREGROUND_KEY = "targetAppForeground"
 
     @Volatile
     private var hostAppWentBackground = false
@@ -20,6 +18,7 @@ internal object ApplicationResumeCoordinator {
     @Volatile
     private var pendingModuleForegroundResume = false
 
+    // 前台状态只对当前宿主进程有效，生命周期回调不能等待跨进程存储事务。
     @Volatile
     private var hostAppForeground = false
 
@@ -34,7 +33,6 @@ internal object ApplicationResumeCoordinator {
         pendingModuleForegroundResume = false
         hostAppForeground = false
         foregroundSessionEpoch = 0L
-        persistHostAppForeground(false)
     }
 
     fun clearBackgroundFlag() {
@@ -44,7 +42,6 @@ internal object ApplicationResumeCoordinator {
     fun markHostAppBackgrounded() {
         hostAppWentBackground = true
         hostAppForeground = false
-        persistHostAppForeground(false)
     }
 
     fun markHostAppForegrounded() {
@@ -53,7 +50,6 @@ internal object ApplicationResumeCoordinator {
         }
         // 当前前台状态与“从后台返回”事件分开更新，由入口消费返回事件。
         hostAppForeground = true
-        persistHostAppForeground(true)
     }
 
     fun consumeHostAppBackgrounded(): Boolean {
@@ -92,11 +88,7 @@ internal object ApplicationResumeCoordinator {
         return moduleInitiatedResume
     }
 
-    fun isHostAppForeground(): Boolean {
-        if (hostAppForeground) return true
-        return runCatching { DataStore.get(TARGET_APP_FOREGROUND_KEY, Boolean::class.javaObjectType) == true }
-            .getOrDefault(false)
-    }
+    fun isHostAppForeground(): Boolean = hostAppForeground
 
     fun tryRecoverOffline(resumeSource: String): Boolean {
         // 用户回到目标应用的时机同时探测通知权限补授权，自愈常驻通知
@@ -187,9 +179,5 @@ internal object ApplicationResumeCoordinator {
             updateRunningStatus("等待旧任务退出后恢复")
         }
         return true
-    }
-
-    private fun persistHostAppForeground(foreground: Boolean) {
-        runCatching { DataStore.put(TARGET_APP_FOREGROUND_KEY, foreground) }
     }
 }

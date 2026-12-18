@@ -49,6 +49,7 @@ import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.RandomUtil
 import io.github.aoguai.sesameag.util.ResChecker
 import io.github.aoguai.sesameag.util.RpcOfflineRisk
+import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.util.TimeCounter
 import io.github.aoguai.sesameag.util.TimeUtil
 import io.github.aoguai.sesameag.util.friend.FriendCapabilityRecorder
@@ -1590,16 +1591,16 @@ class AntStall : ModelTask() {
             return false
         }
 
-        override fun isBlacklisted(item: TaskFlowItem): Boolean {
-            val blacklisted = super<TaskFlowAdapter>.isBlacklisted(item)
+        override fun isBlacklisted(item: TaskFlowItem, autoBlacklist: Set<String>?): Boolean {
+            val blacklisted = super<TaskFlowAdapter>.isBlacklisted(item, autoBlacklist)
             if (blacklisted) {
                 logStallTaskOnce("新村任务⛪[${item.title}]已在黑名单中，跳过处理")
             }
             return blacklisted
         }
 
-        override fun isUnresolvedWhenSkipped(item: TaskFlowItem): Boolean =
-            mapPhase(item) != TaskFlowPhase.TERMINAL && !isBlacklisted(item)
+        override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>): Boolean =
+            mapPhase(item) != TaskFlowPhase.TERMINAL && !isBlacklisted(item, autoBlacklist)
 
         override fun receive(item: TaskFlowItem): TaskFlowActionResult = receiveTaskAward(item)
 
@@ -1703,8 +1704,9 @@ class AntStall : ModelTask() {
             if (!querySucceeded || unknownPhaseSeen || unknownFailureSeen) {
                 return false
             }
+            val autoBlacklist = TaskBlacklist.getBlacklist(moduleName)
             for (item in latestItems) {
-                if (super<TaskFlowAdapter>.isBlacklisted(item)) {
+                if (super<TaskFlowAdapter>.isBlacklisted(item, autoBlacklist)) {
                     continue
                 }
                 if (mapPhase(item) != TaskFlowPhase.TERMINAL) {

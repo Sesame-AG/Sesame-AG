@@ -33,6 +33,7 @@ internal fun AntFarm.runOrdinaryOrnamentTasks() {
                         this, activityId, ornamentId, ornament.optString("name"), pageNo,
                         completeTasks = doFarmTask?.value == true,
                     ),
+                    executionState = farmTaskExecutionState,
                 ).run()
             }
             pageNo += 1
@@ -54,7 +55,7 @@ private class OrdinaryOrnamentTaskAdapter(
 ) : TaskFlowAdapter {
     override val moduleName = "蚂蚁庄园"
     override val flowName = "普通套装[$ornamentName]"
-    override val stateScope = "antFarm:ornament:$activityId"
+    override val stateScope = "antFarm:ornament:$activityId:$ornamentId"
 
     private var detail: JSONObject? = null
 
@@ -95,7 +96,7 @@ private class OrdinaryOrnamentTaskAdapter(
         return phase == TaskFlowPhase.UNSUPPORTED || (phase == TaskFlowPhase.READY_TO_COMPLETE && !completeTasks)
     }
 
-    override fun isUnresolvedWhenSkipped(item: TaskFlowItem): Boolean = mapPhase(item) != TaskFlowPhase.TERMINAL
+    override fun isUnresolvedWhenSkipped(item: TaskFlowItem, autoBlacklist: Set<String>): Boolean = mapPhase(item) != TaskFlowPhase.TERMINAL
 
     override fun complete(item: TaskFlowItem): TaskFlowActionResult {
         val response = JSONObject(AntFarmRpcCall.completeOrnamentTask(activityId, item.id))
