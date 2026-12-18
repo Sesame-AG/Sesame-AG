@@ -114,7 +114,7 @@ class AntDodo : ModelTask() {
             FriendSelectionModelField(
                 "sendFriendCard",
                 "赠送卡片 | 好友列表"
-            ).withDesc("列表不为空时，会把当前图鉴可赠送的冗余卡片送给列表中的首个有效好友，并始终保留每张卡至少1张；缺卡时可通过换卡等途径补齐至多两张。").also {
+            ).withDesc("将当前图鉴的冗余卡片赠送给列表中的一位有效好友，每种至少保留一张。未领奖的幸运组合目标卡暂不赠送。").also {
                 sendFriendCard = it
             }
         )
@@ -140,7 +140,7 @@ class AntDodo : ModelTask() {
         )
         modelFields.addField(
             BooleanModelField("scratchCard", "自动刮卡", false).withDesc(
-                "刮开可刮卡片领取奖励，先刮卡再赠送、交换或合成勋章。"
+                "刮开可刮卡片领取奖励。赠送、交换或消耗卡片合成前先检查刮卡状态。"
             ).also { scratchCard = it }
         )
         modelFields.addField(
@@ -174,18 +174,19 @@ class AntDodo : ModelTask() {
             receiveTaskAward(executionState)
             val newCards = mutableListOf<JSONObject>()
             collect(newCards)
+            val home = try {
+                val response = JSONObject(AntDodoRpcCall.homePage())
+                if (ResChecker.checkRes(TAG, response)) response.optJSONObject("data") else null
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is InterruptedException) throw t
+                Log.printStackTrace(TAG, "神奇物种卡片查询失败：", t)
+                null
+            }
+            val slots = home?.let { observeCollection(it) }
             if (scratchCard?.value == true) {
-                try {
-                    val home = JSONObject(AntDodoRpcCall.homePage())
-                    if (ResChecker.checkRes(TAG, home)) {
-                        val collections = home.optJSONObject("data")?.optJSONArray("curCollection")
-                        for (i in 0 until (collections?.length() ?: 0)) {
-                            collections?.optJSONObject(i)?.let { newCards.add(it) }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (t is CancellationException || t is InterruptedException) throw t
-                    Log.printStackTrace(TAG, "神奇物种待刮卡查询失败：", t)
+                val collections = home?.optJSONArray("curCollection")
+                for (i in 0 until (collections?.length() ?: 0)) {
+                    collections?.optJSONObject(i)?.let { newCards.add(it) }
                 }
                 scratchNewCards(newCards)
             }
@@ -195,17 +196,17 @@ class AntDodo : ModelTask() {
                 } else {
                     var friendCollectPasses = 0
                     while (friendCollectPasses < 2) {
-                        if (!collectToFriend().progressed) {
+                        if (!collectToFriend(slots).progressed) {
                             break
                         }
                         friendCollectPasses++
                     }
                 }
             }
-            sendAntDodoCard()
+            if (home != null && slots != null) sendAntDodoCard(home, slots)
             propList()
             if (autoGenerateBook?.value == true) {
-                autoGenerateBook()
+                autoGenerateBook(home)
             }
             // 成功互动后仅刷新任务，不用刷新标记反复执行道具与合成业务。
             if (taskListRefreshNeeded) receiveTaskAward(executionState)
@@ -275,7 +276,7 @@ class AntDodo : ModelTask() {
             Status.setFlagToday(StatusFlags.FLAG_ANTDODO_DAILY_COLLECT_DONE)
             Log.dodo("神奇物种卡片今日收集完成！")
         } else {
-            Log.error(TAG, "每日抽卡结果未确认，已停止抽卡 raw=$result")
+            Log.error(TAG, "每日抽卡结果未确认，已停止抽卡")
             TaskBlacklist.addToBlacklist(TASK_BLACKLIST_MODULE, "dailyCollect", "每日抽卡")
             TaskExecutionReport.current()?.recordException()
         }
@@ -462,9 +463,52 @@ class AntDodo : ModelTask() {
     /** 上次卡背刮奖观察快照，状态变化时才记日志 */
     private var lastScratchObservation: String? = null
 
-    private fun observeScratchableCards(data: JSONObject?) {
+    private fun observeCollection(data: JSONObject): List<JSONObject>? {
+        val combination = data.optJSONObject("combination")
+        val revealed = mutableListOf<JSONObject>()
+        if (combination != null) {
+            val slots = combination.optJSONArray("slotProgressList") ?: return null
+            var nextReveal = Long.MAX_VALUE
+            val now = System.currentTimeMillis()
+            for (i in 0 until slots.length()) {
+                val slot = slots.optJSONObject(i) ?: return null
+                when (slot.opt("revealed")) {
+                    true -> {
+                        if (slot.optString("animalId").isBlank()) return null
+                        revealed.add(slot)
+                    }
+                    false -> {
+                        val time = slot.optLong("revealTime", 0L)
+                        if (time > now && time < nextReveal) nextReveal = time
+                    }
+                    else -> return null
+                }
+            }
+            val claimed = combination.opt("claimed") == true
+            val status = when {
+                claimed -> "已领取"
+                combination.opt("canClaim") == true -> "可领取"
+                else -> "未确认可领取"
+            }
+            val next = if (!claimed && nextReveal < Long.MAX_VALUE) {
+                "，下一卡位约${(nextReveal - now + 59999) / 60000}分钟后公布"
+            } else ""
+            val targets = revealed.joinToString("、") { slot ->
+                val name = slot.optString("animalName").ifBlank { slot.optString("animalId") }
+                val state = when (slot.opt("satisfied")) {
+                    true -> "已满足"
+                    false -> "未满足"
+                    else -> "待确认"
+                }
+                "$name(${slot.optString("quality")}，$state)"
+            }
+            logDodoTaskProgressOnce(
+                "幸运组合[第${combination.optString("periodNo", "?")}期]已公开${revealed.size}/${slots.length()} $targets，$status$next",
+            )
+            if (claimed) revealed.clear()
+        }
         try {
-            val curCollection = data?.optJSONArray("curCollection") ?: return
+            val curCollection = data.optJSONArray("curCollection") ?: return revealed
             var scratchableCount = 0
             var unscratchedCount = 0
             var unscratchedEnergyGram = 0
@@ -484,18 +528,15 @@ class AntDodo : ModelTask() {
                     }
                 }
             }
-            if (scratchableCount == 0) {
-                return
-            }
+            if (scratchableCount == 0) return revealed
             val snapshot = "可刮$scratchableCount 张，未刮$unscratchedCount 张，未刮累计${unscratchedEnergyGram}g"
-            if (snapshot == lastScratchObservation) {
-                return
-            }
+            if (snapshot == lastScratchObservation) return revealed
             lastScratchObservation = snapshot
             Log.dodo("神奇物种（卡背刮奖）：$snapshot")
         } catch (t: Throwable) {
             Log.printStackTrace(TAG, t)
         }
+        return revealed
     }
 
     private fun collectAnimalCard(newCards: MutableList<JSONObject>): Boolean {
@@ -512,15 +553,14 @@ class AntDodo : ModelTask() {
                 var data = jo.optJSONObject("data")
                 val ja = data?.optJSONArray("limit")
                 if (data == null || ja == null) {
-                    Log.error(TAG, "神奇物种抽卡首页缺少data/limit raw=$jo")
+                    Log.error(TAG, "神奇物种抽卡首页缺少data/limit")
                     return false
                 }
-                observeScratchableCards(data)
                 var index = -1
                 for (i in 0 until ja.length()) {
                     val limit = ja.optJSONObject(i)
                     if (limit == null) {
-                        Log.error(TAG, "神奇物种抽卡限额条目格式错误[index=$i] raw=${ja.opt(i)}")
+                        Log.error(TAG, "神奇物种抽卡限额条目格式错误[index=$i]")
                         continue
                     }
                     jo = limit
@@ -532,7 +572,7 @@ class AntDodo : ModelTask() {
                 if (index >= 0) {
                     val leftFreeQuota = jo.opt("leftFreeQuota")?.toString()?.toIntOrNull()
                     if (leftFreeQuota == null || leftFreeQuota < 0) {
-                        Log.error(TAG, "神奇物种抽卡缺少有效leftFreeQuota raw=$jo")
+                        Log.error(TAG, "神奇物种抽卡缺少有效leftFreeQuota")
                         return false
                     }
                     if (leftFreeQuota == 0 &&
@@ -553,7 +593,7 @@ class AntDodo : ModelTask() {
                         if (ResChecker.checkRes(TAG, jo)) {
                             data = jo.optJSONObject("data")
                             if (data == null) {
-                                Log.error(TAG, "神奇物种抽卡失败：响应缺少data raw=$jo")
+                                Log.error(TAG, "神奇物种抽卡失败：响应缺少data")
                                 TaskBlacklist.addToBlacklist(TASK_BLACKLIST_MODULE, "dailyCollect", "每日抽卡")
                                 TaskExecutionReport.current()?.recordException()
                                 return false
@@ -892,7 +932,7 @@ class AntDodo : ModelTask() {
             .ifBlank { response.optString("errorMsg") }
             .ifBlank { response.optString("resultDesc") }
             .ifBlank { response.optString("memo") }
-            .ifBlank { response.toString() }
+            .ifBlank { "未返回错误信息" }
     }
 
     private fun isDodoFailureMarkedRetryable(response: JSONObject): Boolean {
@@ -1109,15 +1149,6 @@ class AntDodo : ModelTask() {
     }
 
     private fun resolveUniversalCardTarget(): PropTargetQueryResult {
-        val currentBookTarget = queryCurrentBookUniversalCardTarget()
-        if (!currentBookTarget.querySucceeded) {
-            return currentBookTarget
-        }
-        currentBookTarget.target?.let { return PropTargetQueryResult(it, true) }
-        return queryHistoricalBookUniversalCardTarget()
-    }
-
-    private fun queryCurrentBookUniversalCardTarget(): PropTargetQueryResult {
         return try {
             val response = AntDodoRpcCall.homePage()
             if (response.isNullOrEmpty()) {
@@ -1131,21 +1162,25 @@ class AntDodo : ModelTask() {
             }
             val data = jo.getJSONObject("data")
             val animalBook = data.optJSONObject("animalBook")
-            if (animalBook?.optBoolean("stopAnimalCirculation") == true) {
-                return PropTargetQueryResult(null, true)
-            }
             val currentBookId = animalBook?.optString("bookId").orEmpty()
-            PropTargetQueryResult(
-                findMissingAnimalTarget(data.optJSONArray("curCollection"), currentBookId),
-                true
-            )
+            if (currentBookId.isBlank()) return PropTargetQueryResult(null, false)
+            val slots = observeCollection(data) ?: return PropTargetQueryResult(null, false)
+            if (animalBook?.optBoolean("stopAnimalCirculation") != true) {
+                val result = queryBookUniversalCardTarget(currentBookId, slots)
+                if (!result.querySucceeded || result.target != null) return result
+            }
+            queryHistoricalBookUniversalCardTarget(currentBookId, slots)
         } catch (t: Throwable) {
-            Log.printStackTrace(TAG, "queryCurrentBookUniversalCardTarget err:", t)
+            if (t is CancellationException || t is InterruptedException) throw t
+            Log.printStackTrace(TAG, "resolveUniversalCardTarget err:", t)
             PropTargetQueryResult(null, false)
         }
     }
 
-    private fun queryHistoricalBookUniversalCardTarget(): PropTargetQueryResult {
+    private fun queryHistoricalBookUniversalCardTarget(
+        currentBookId: String,
+        slots: List<JSONObject>,
+    ): PropTargetQueryResult {
         return try {
             var hasMore: Boolean
             var pageStart = 0
@@ -1172,10 +1207,8 @@ class AntDodo : ModelTask() {
                         continue
                     }
                     val bookId = animalBookResult?.optString("bookId").orEmpty()
-                    if (bookId.isBlank()) {
-                        continue
-                    }
-                    val targetResult = queryBookUniversalCardTarget(bookId)
+                    if (bookId.isBlank() || bookId == currentBookId) continue
+                    val targetResult = queryBookUniversalCardTarget(bookId, slots)
                     if (!targetResult.querySucceeded) {
                         queryFailed = true
                         continue
@@ -1194,7 +1227,7 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun queryBookUniversalCardTarget(bookId: String): PropTargetQueryResult {
+    private fun queryBookUniversalCardTarget(bookId: String, slots: List<JSONObject>): PropTargetQueryResult {
         val response = AntDodoRpcCall.queryBookInfo(bookId)
         if (response.isNullOrEmpty()) {
             Log.runtime(TAG, "万能卡目标查询queryBookInfo返回空，bookId=$bookId")
@@ -1206,39 +1239,32 @@ class AntDodo : ModelTask() {
             return PropTargetQueryResult(null, false)
         }
         val data = jo.getJSONObject("data")
-        if (data.optJSONObject("animalBookResult")?.optBoolean("stopAnimalCirculation") == true) {
-            return PropTargetQueryResult(null, true)
-        }
-        return PropTargetQueryResult(
-            findMissingAnimalTarget(data.optJSONArray("animalForUserList"), bookId),
-            true
-        )
-    }
-
-    private fun findMissingAnimalTarget(collection: JSONArray?, fallbackBookId: String): PropConsumeTarget? {
-        if (collection == null) {
-            return null
-        }
-        for (i in 0 until collection.length()) {
-            val item = collection.optJSONObject(i) ?: continue
+        val book = data.optJSONObject("animalBookResult") ?: return PropTargetQueryResult(null, false)
+        if (book.optString("bookId") != bookId) return PropTargetQueryResult(null, false)
+        if (book.optBoolean("stopAnimalCirculation")) return PropTargetQueryResult(null, true)
+        val cards = data.optJSONArray("animalForUserList") ?: return PropTargetQueryResult(null, false)
+        val skipConsume = data.opt("skipConsume") == true
+        var missing: PropConsumeTarget? = null
+        for (i in 0 until cards.length()) {
+            val item = cards.optJSONObject(i) ?: continue
             val collectDetail = item.optJSONObject("collectDetail")
-            if (!isMissingCurrentAnimalCard(collectDetail)) {
-                continue
-            }
             val animal = item.optJSONObject("animal") ?: continue
             val animalId = animal.optString("animalId")
-            val bookId = animal.optString("bookId").ifBlank { fallbackBookId }
-            if (animalId.isBlank() || bookId.isBlank()) {
-                continue
-            }
-            return PropConsumeTarget(
+            if (animalId.isBlank() || animal.optString("bookId", bookId) != bookId) continue
+            val slot = slots.firstOrNull { it.optString("animalId") == animalId }
+            if (slot?.opt("satisfied") == true) continue
+            val missingTarget = slot?.opt("satisfied") == false && !hasCurrentAnimalCard(collectDetail)
+            if (!missingTarget && !isMissingCurrentAnimalCard(collectDetail, skipConsume)) continue
+            val target = PropConsumeTarget(
                 bookId = bookId,
                 animalId = animalId,
                 ecosystem = animal.optString("ecosystem"),
                 name = animal.optString("name")
             )
+            if (missingTarget) return PropTargetQueryResult(target, true)
+            if (missing == null) missing = target
         }
-        return null
+        return PropTargetQueryResult(missing, true)
     }
 
     private fun hasCurrentAnimalCard(collectDetail: JSONObject?): Boolean {
@@ -1249,19 +1275,14 @@ class AntDodo : ModelTask() {
             collectDetail.optInt("count", 0) > 0
     }
 
-    /** 无卡或持有不足两张且未生成勋章：允许通过换卡、道具等获取途径补齐至多两张 */
-    private fun isMissingCurrentAnimalCard(collectDetail: JSONObject?): Boolean {
+    private fun isMissingCurrentAnimalCard(collectDetail: JSONObject?, skipConsume: Boolean): Boolean {
         if (collectDetail?.optBoolean("hasGeneratedBookMedal") == true) {
             return false
         }
         if (!hasCurrentAnimalCard(collectDetail)) {
             return true
         }
-        return (collectDetail?.optInt("count", 0) ?: 1) < 2
-    }
-
-    private fun hasAnimalCardForBookMedal(collectDetail: JSONObject?): Boolean {
-        return hasCurrentAnimalCard(collectDetail)
+        return !skipConsume && (collectDetail?.optInt("count", 0) ?: 1) < 2
     }
 
     private fun logPropRefreshState(
@@ -1376,7 +1397,7 @@ class AntDodo : ModelTask() {
             if (availableFriends.contains(safeUserId)) {
                 return safeUserId
             }
-            Log.dodo("神奇物种送卡跳过[${UserMap.getMaskName(safeUserId) ?: safeUserId}]：不在当前可赠送好友列表")
+            Log.dodo("神奇物种送卡跳过[${UserMap.getMaskName(safeUserId) ?: "***"}]：不在当前可赠送好友列表")
         }
         return null
     }
@@ -1409,20 +1430,10 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun sendAntDodoCard() {
+    private fun sendAntDodoCard(home: JSONObject, slots: List<JSONObject>) {
         val targetUser = resolveSendFriendCardTarget() ?: return
         try {
-            val homeResponse = AntDodoRpcCall.homePage()
-            if (homeResponse.isNullOrEmpty()) {
-                Log.runtime(TAG, "送卡homePage返回空")
-                return
-            }
-            val home = JSONObject(homeResponse)
-            if (!ResChecker.checkRes(TAG, home)) {
-                Log.runtime(TAG, home.optString("resultDesc"))
-                return
-            }
-            val animalBook = home.optJSONObject("data")?.optJSONObject("animalBook") ?: return
+            val animalBook = home.optJSONObject("animalBook") ?: return
             if (animalBook.optBoolean("stopAnimalCirculation")) {
                 return
             }
@@ -1437,7 +1448,9 @@ class AntDodo : ModelTask() {
             }
             val jo = JSONObject(response)
             if (ResChecker.checkRes(TAG, jo)) {
-                val animalForUserList = jo.getJSONObject("data").optJSONArray("animalForUserList") ?: return
+                val data = jo.getJSONObject("data")
+                if (data.optJSONObject("animalBookResult")?.optString("bookId") != bookId) return
+                val animalForUserList = data.optJSONArray("animalForUserList") ?: return
                 val books = mutableMapOf(bookId to animalForUserList)
                 for (i in 0 until animalForUserList.length()) {
                     val animalForUser = animalForUserList.getJSONObject(i)
@@ -1445,8 +1458,9 @@ class AntDodo : ModelTask() {
                     if (count <= 1) {
                         continue
                     }
-                    if (!scratchAnimalCards(animalForUser, books)) continue
                     val animal = animalForUser.getJSONObject("animal")
+                    if (slots.any { it.optString("animalId") == animal.optString("animalId") }) continue
+                    if (!scratchAnimalCards(animalForUser, books)) continue
                     for (j in 1 until count) {
                         sendCard(animal, targetUser)
                     }
@@ -1476,7 +1490,7 @@ class AntDodo : ModelTask() {
             val jo = JSONObject(socialResponse)
             if (ResChecker.checkRes(TAG, jo)) {
                 taskListRefreshNeeded = true
-                Log.dodo("赠送卡片🦕[${UserMap.getMaskName(targetUser) ?: targetUser}]#$ecosystem-$name")
+                Log.dodo("赠送卡片🦕[${UserMap.getMaskName(targetUser) ?: "***"}]#$ecosystem-$name")
             } else {
                 Log.runtime(TAG, jo.getString("resultDesc"))
             }
@@ -1486,7 +1500,10 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun collectToFriend(manageScheduledWakeup: Boolean = true): CollectToFriendResult {
+    private fun collectToFriend(
+        slots: List<JSONObject>?,
+        manageScheduledWakeup: Boolean = true,
+    ): CollectToFriendResult {
         try {
             val queryResponse = AntDodoRpcCall.queryFriend()
             if (queryResponse.isNullOrEmpty()) {
@@ -1499,14 +1516,14 @@ class AntDodo : ModelTask() {
                 val friendData = jo.optJSONObject("data")
                 val limitList = friendData?.optJSONObject("extend")?.optJSONArray("limit")
                 if (limitList == null) {
-                    Log.error(TAG, "神奇物种帮抽卡缺少限额列表 raw=$jo")
+                    Log.error(TAG, "神奇物种帮抽卡缺少限额列表")
                     return CollectToFriendResult(progressed = false, remainingCount = null)
                 }
                 var collectLimit: JSONObject? = null
                 for (i in 0 until limitList.length()) {
                     val limit = limitList.optJSONObject(i)
                     if (limit == null) {
-                        Log.error(TAG, "神奇物种帮抽卡限额条目格式错误[index=$i] raw=${limitList.opt(i)}")
+                        Log.error(TAG, "神奇物种帮抽卡限额条目格式错误[index=$i]")
                         continue
                     }
                     if (limit.optString("actionCode") == "COLLECT_TO_FRIEND") {
@@ -1522,7 +1539,7 @@ class AntDodo : ModelTask() {
                 val startTime = resolvedLimit.opt("startTime")?.toString()?.toLongOrNull()
                 val leftLimit = resolvedLimit.opt("leftLimit")?.toString()?.toIntOrNull()
                 if (startTime == null || startTime < 0 || leftLimit == null || leftLimit < 0) {
-                    Log.error(TAG, "神奇物种帮抽卡限额无效 raw=$resolvedLimit")
+                    Log.error(TAG, "神奇物种帮抽卡限额无效")
                     return CollectToFriendResult(progressed = false, remainingCount = null)
                 }
                 var count: Int = leftLimit
@@ -1538,7 +1555,7 @@ class AntDodo : ModelTask() {
                 val initialCount = count
                 val friendList = friendData?.optJSONArray("friends")
                 if (friendList == null) {
-                    Log.error(TAG, "神奇物种帮抽卡缺少好友列表 raw=$jo")
+                    Log.error(TAG, "神奇物种帮抽卡缺少好友列表")
                     return CollectToFriendResult(progressed = false, remainingCount = null)
                 }
                 for (i in (0 until friendList.length()).shuffled()) {
@@ -1547,7 +1564,7 @@ class AntDodo : ModelTask() {
                     val useId = friend?.optString("userId").orEmpty()
                     val dailyCollect = friend?.opt("dailyCollect")?.toString()?.toBooleanStrictOrNull()
                     if (friend == null || useId.isBlank() || dailyCollect == null) {
-                        Log.error(TAG, "神奇物种帮抽卡好友条目缺少有效身份或状态[index=$i] raw=${friendList.opt(i)}")
+                        Log.error(TAG, "神奇物种帮抽卡好友条目缺少有效身份或状态[index=$i]")
                         continue
                     }
                     if (dailyCollect) {
@@ -1573,15 +1590,15 @@ class AntDodo : ModelTask() {
                         taskListRefreshNeeded = true
                         val collectData = jo.optJSONObject("data")
                         if (collectData == null) {
-                            Log.error(TAG, "神奇物种帮抽卡响应缺少data，保留后续回查 raw=$jo")
+                            Log.error(TAG, "神奇物种帮抽卡响应缺少data，保留后续回查")
                             return CollectToFriendResult(progressed = false, remainingCount = null)
                         }
                         val animal = collectData.optJSONObject("animal")
                         val ecosystem = animal?.optString("ecosystem", "未知生态") ?: "未知生态"
                         val name = animal?.optString("name", "未知物种") ?: "未知物种"
-                        val userName = UserMap.getMaskName(useId) ?: useId
+                        val userName = UserMap.getMaskName(useId) ?: "***"
                         Log.dodo("神奇物种🦕帮好友[$userName]抽卡[$ecosystem]#$name")
-                        handleFriendExchange(useId, collectData)
+                        if (slots != null) handleFriendExchange(useId, collectData, slots)
                         val refreshedCount = queryCollectToFriendLeftLimit()
                         if (refreshedCount == null) {
                             Log.runtime(TAG, "神奇物种帮抽卡动作成功但未能确认剩余次数，停止当前链路")
@@ -1640,7 +1657,7 @@ class AntDodo : ModelTask() {
             if (limit.optString("actionCode") == "COLLECT_TO_FRIEND") {
                 val leftLimit = limit.opt("leftLimit")?.toString()?.toIntOrNull()
                 if (leftLimit == null || leftLimit < 0) {
-                    Log.error(TAG, "神奇物种帮抽卡回查缺少有效leftLimit raw=$limit")
+                    Log.error(TAG, "神奇物种帮抽卡回查缺少有效leftLimit")
                     return null
                 }
                 return leftLimit
@@ -1689,7 +1706,7 @@ class AntDodo : ModelTask() {
         val ownerUserId = payload.optString("owner_user_id").trim()
         val sessionEpoch = payload.optLong("session_epoch", 0L)
         Log.dodo(
-            "神奇物种持久帮抽卡接管[scheduleId=$scheduleId] state=QUEUED source=$source owner=$ownerUserId session=$sessionEpoch",
+            "神奇物种持久帮抽卡接管 state=QUEUED source=$source",
         )
         if (
             ownerUserId.isBlank() ||
@@ -1725,7 +1742,16 @@ class AntDodo : ModelTask() {
             }
             runInterruptible(Dispatchers.IO) {
                 loggedTaskProgressHints.clear()
-                val result = collectToFriend(manageScheduledWakeup = false)
+                val slots = try {
+                    val home = JSONObject(AntDodoRpcCall.homePage())
+                    if (ResChecker.checkRes(TAG, home)) home.optJSONObject("data")?.let { observeCollection(it) }
+                    else null
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is InterruptedException) throw t
+                    Log.printStackTrace(TAG, "神奇物种换卡前查询失败：", t)
+                    null
+                }
+                val result = collectToFriend(slots, manageScheduledWakeup = false)
                 val rewardResult = if (result.progressed || result.completed || taskListRefreshNeeded) {
                     // 次数已用尽时也补回查，覆盖抽卡成功后进程在领奖前退出的情况。
                     receiveTaskAward() ?: return@runInterruptible TaskExecutionOutcome.FAILED
@@ -1773,14 +1799,33 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun handleFriendExchange(targetUserId: String, collectData: JSONObject) {
+    private fun handleFriendExchange(targetUserId: String, collectData: JSONObject, slots: List<JSONObject>) {
         val collectDetail = collectData.optJSONObject("collectDetail")
-        if (collectDetail != null && !isMissingCurrentAnimalCard(collectDetail)) {
-            giveUpFriendExchange(targetUserId, "已有目标卡或当前勋章已完成，保留重复卡")
-            return
-        }
         val animal = collectData.optJSONObject("animal")
         val targetAnimalId = animal?.optString("animalId").orEmpty()
+        val targetSlot = slots.firstOrNull { it.optString("animalId") == targetAnimalId }
+        if (targetSlot?.opt("satisfied") == true) {
+            giveUpFriendExchange(targetUserId, "幸运组合目标已满足")
+            return
+        }
+        if (collectDetail?.optBoolean("hasGeneratedBookMedal") == true &&
+            (targetSlot?.opt("satisfied") != false || hasCurrentAnimalCard(collectDetail))
+        ) {
+            giveUpFriendExchange(targetUserId, "当前勋章已完成")
+            return
+        }
+        if (hasCurrentAnimalCard(collectDetail)) {
+            val bookId = animal?.optString("bookId").orEmpty()
+            if (bookId.isBlank()) return
+            val book = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
+            if (!ResChecker.checkRes(TAG, book)) return
+            val detail = book.optJSONObject("data") ?: return
+            if (detail.optJSONObject("animalBookResult")?.optString("bookId") != bookId) return
+            if (!isMissingCurrentAnimalCard(collectDetail, detail.opt("skipConsume") == true)) {
+                giveUpFriendExchange(targetUserId, "已持有足够的目标卡")
+                return
+            }
+        }
         val targetCardInstanceId = collectDetail?.optString("cardInstanceId").orEmpty()
         val friendName = UserMap.getMaskName(targetUserId) ?: "***"
         if (targetAnimalId.isBlank() || targetCardInstanceId.isBlank()) {
@@ -1805,7 +1850,7 @@ class AntDodo : ModelTask() {
             logDodoFriendBusinessFailure("通知交换", targetUserId, notifyResult)
             return
         }
-        val candidateResult = queryExchangeCardCandidate(targetAnimalId)
+        val candidateResult = queryExchangeCardCandidate(targetAnimalId, slots)
         if (!candidateResult.querySucceeded) {
             Log.runtime(TAG, "神奇物种好友换卡[$friendName]：查询可交换卡片失败")
             return
@@ -1893,7 +1938,10 @@ class AntDodo : ModelTask() {
         )
     }
 
-    private fun queryExchangeCardCandidate(targetAnimalId: String): ExchangeCardCandidateQueryResult {
+    private fun queryExchangeCardCandidate(
+        targetAnimalId: String,
+        slots: List<JSONObject>,
+    ): ExchangeCardCandidateQueryResult {
         return try {
             var pageStart: Any = 0
             var maxCount = 1
@@ -1920,6 +1968,7 @@ class AntDodo : ModelTask() {
                     val animalId = animal.optString("animalId")
                     val count = collection.optJSONObject("collectDetail")?.optInt("count", 0) ?: 0
                     if (animalId.isBlank() || animalId == targetAnimalId || count <= maxCount) continue
+                    if (slots.any { it.optString("animalId") == animalId }) continue
                     maxCount = count
                     candidateCollection = collection
                     candidate = ExchangeCardCandidate(
@@ -1953,7 +2002,7 @@ class AntDodo : ModelTask() {
         }
         val jo = JSONObject(response)
         if (ResChecker.checkRes(TAG, jo)) {
-            Log.dodo("神奇物种好友换卡放弃[${UserMap.getMaskName(targetUserId) ?: targetUserId}]：$reason")
+            Log.dodo("神奇物种好友换卡放弃[${UserMap.getMaskName(targetUserId) ?: "***"}]：$reason")
             return
         }
         logDodoFriendBusinessFailure("放弃交换", targetUserId, jo)
@@ -1962,7 +2011,7 @@ class AntDodo : ModelTask() {
     private fun logDodoFriendBusinessFailure(action: String, targetUserId: String, response: JSONObject) {
         val code = extractDodoTaskFailureCode(response)
         val message = extractDodoTaskFailureMessage(response)
-        val userName = UserMap.getMaskName(targetUserId) ?: targetUserId
+        val userName = UserMap.getMaskName(targetUserId) ?: "***"
         when (classifyDodoFriendBusinessFailure(response)) {
             DodoBusinessFailureKind.TERMINAL -> {
                 Log.dodo(
@@ -2028,10 +2077,11 @@ class AntDodo : ModelTask() {
         }
     }
 
-    private fun autoGenerateBook() {
+    private fun autoGenerateBook(home: JSONObject?) {
         try {
-            val generatedBookIds = LinkedHashSet<String>()
-            generateCurrentBookIfReminded()?.let { generatedBookIds.add(it) }
+            val checkedBooks = LinkedHashSet<String>()
+            val currentBook = home?.optJSONObject("animalBook")
+            val currentId = currentBook?.optString("bookId").orEmpty()
             var hasMore: Boolean
             var pageStart = 0
             do {
@@ -2045,7 +2095,7 @@ class AntDodo : ModelTask() {
                 }
                 var jo = JSONObject(bookListResponse)
                 if (!ResChecker.checkRes(TAG, jo)) {
-                    Log.runtime(TAG, "queryBookList失败：${jo.optString("resultDesc", jo.toString())}")
+                    Log.runtime(TAG, "queryBookList失败：${jo.optString("resultDesc")}")
                     break
                 }
                 jo = jo.getJSONObject("data")
@@ -2055,68 +2105,33 @@ class AntDodo : ModelTask() {
                 for (i in 0 until bookForUserList.length()) {
                     val bookForUser = bookForUserList.optJSONObject(i) ?: continue
                     val animalBookResult = bookForUser.optJSONObject("animalBookResult") ?: continue
-                    if (animalBookResult.optBoolean("stopAnimalCirculation")) {
-                        continue
-                    }
                     val bookId = animalBookResult.optString("bookId")
-                    if (bookId.isBlank() || generatedBookIds.contains(bookId)) {
-                        continue
-                    }
-                    if (!isBookReadyForMedal(bookForUser, bookId)) {
-                        continue
-                    }
-                    val ecosystem = animalBookResult.optString("ecosystem")
-                    if (generateBookMedal(bookId, ecosystem)) {
-                        generatedBookIds.add(bookId)
+                    if (bookId.isBlank() || !checkedBooks.add(bookId)) continue
+                    if (animalBookResult.optBoolean("stopAnimalCirculation")) continue
+                    val status = bookForUser.optString("medalGenerationStatus")
+                    if (isGeneratedBookStatus(status) || isNotReadyBookStatus(status)) continue
+                    try {
+                        generateBookMedal(bookId, animalBookResult.optString("ecosystem"), status)
+                    } catch (t: Throwable) {
+                        if (t is CancellationException || t is InterruptedException) throw t
+                        Log.printStackTrace(TAG, "图鉴[$bookId]合成或回查失败：", t)
+                        TaskExecutionReport.current()?.recordException()
                     }
                 }
             } while (hasMore && !Thread.currentThread().isInterrupted)
+
+            // 主页提醒只能补查列表未覆盖的当前图鉴，不能覆盖列表的终态或重发同一本。
+            if (home != null && currentBook != null && currentId.isNotBlank() && currentId !in checkedBooks &&
+                !currentBook.optBoolean("stopAnimalCirculation") &&
+                (home.optBoolean("showBookMedalGenerationRemind") || home.optBoolean("showMedalRedDot"))
+            ) {
+                generateBookMedal(currentId, currentBook.optString("ecosystem"), "")
+            }
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.runtime(TAG, "generateBookMedal err:")
             Log.printStackTrace(TAG, t)
         }
-    }
-
-    private fun generateCurrentBookIfReminded(): String? {
-        val homeResponse = AntDodoRpcCall.homePage()
-        if (homeResponse.isNullOrEmpty()) {
-            Log.runtime(TAG, "自动合成图鉴homePage返回空")
-            return null
-        }
-        val jo = JSONObject(homeResponse)
-        if (!ResChecker.checkRes(TAG, jo)) {
-            Log.runtime(TAG, "自动合成图鉴homePage失败：${jo.optString("resultDesc", jo.toString())}")
-            return null
-        }
-        val data = jo.getJSONObject("data")
-        if (!data.optBoolean("showBookMedalGenerationRemind") && !data.optBoolean("showMedalRedDot")) {
-            return null
-        }
-        val animalBook = data.optJSONObject("animalBook") ?: return null
-        if (animalBook.optBoolean("stopAnimalCirculation")) {
-            return null
-        }
-        val bookId = animalBook.optString("bookId")
-        if (bookId.isBlank()) {
-            return null
-        }
-        val ecosystem = animalBook.optString("ecosystem")
-        return if (isBookCollectedButMedalMissing(bookId) == true && generateBookMedal(bookId, ecosystem)) {
-            bookId
-        } else {
-            null
-        }
-    }
-
-    private fun isBookReadyForMedal(bookForUser: JSONObject, bookId: String): Boolean {
-        val status = bookForUser.optString("medalGenerationStatus")
-        if (isGeneratedBookStatus(status) || isNotReadyBookStatus(status)) {
-            return false
-        }
-        if (isReadyBookStatus(status)) {
-            return true
-        }
-        return isBookCollectedButMedalMissing(bookId) == true
     }
 
     private fun isGeneratedBookStatus(status: String): Boolean {
@@ -2150,67 +2165,89 @@ class AntDodo : ModelTask() {
             )
     }
 
-    private fun isBookCollectedButMedalMissing(bookId: String): Boolean? {
-        return try {
-            val response = AntDodoRpcCall.queryBookInfo(bookId)
-            if (response.isNullOrEmpty()) {
-                Log.runtime(TAG, "自动合成图鉴queryBookInfo返回空，bookId=$bookId")
-                return null
-            }
-            val jo = JSONObject(response)
-            if (!ResChecker.checkRes(TAG, jo)) {
-                Log.runtime(TAG, "自动合成图鉴queryBookInfo失败，bookId=$bookId：${jo.optString("resultDesc")}")
-                return null
-            }
-            val data = jo.getJSONObject("data")
-            if (data.optJSONObject("animalBookResult")?.optBoolean("stopAnimalCirculation") == true) {
-                return false
-            }
-            val animalForUserList = data.optJSONArray("animalForUserList") ?: return null
-            if (animalForUserList.length() == 0) {
-                return false
-            }
+    private fun generateBookMedal(bookId: String, ecosystem: String, listStatus: String) {
+        if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) return
+        val book = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
+        if (!ResChecker.checkRes(TAG, "合成前卡片查询失败：", book)) return
+        val data = book.optJSONObject("data") ?: return
+        val info = data.optJSONObject("animalBookResult") ?: return
+        if (info.optString("bookId") != bookId || info.optBoolean("stopAnimalCirculation")) return
+        val status = data.optString("medalGenerationStatus").ifBlank { listStatus }
+        if (isGeneratedBookStatus(status) || isNotReadyBookStatus(status)) return
+        val collections = data.optJSONArray("animalForUserList") ?: return
+        if (collections.length() == 0) return
+        if (!isReadyBookStatus(status)) {
             var hasMedalPending = false
-            for (i in 0 until animalForUserList.length()) {
-                val collectDetail = animalForUserList.optJSONObject(i)?.optJSONObject("collectDetail")
-                if (!hasAnimalCardForBookMedal(collectDetail)) {
-                    return false
-                }
-                if (collectDetail?.optBoolean("hasGeneratedBookMedal") != true) {
-                    hasMedalPending = true
-                }
+            for (i in 0 until collections.length()) {
+                val detail = collections.optJSONObject(i)?.optJSONObject("collectDetail")
+                if (!hasCurrentAnimalCard(detail)) return
+                if (detail?.optBoolean("hasGeneratedBookMedal") != true) hasMedalPending = true
             }
-            hasMedalPending
+            if (!hasMedalPending) return
+        }
+        val skipConsume = data.opt("skipConsume") == true
+        if (scratchCard?.value == true) {
+            val books = mutableMapOf(bookId to collections)
+            var allKnown = true
+            for (i in 0 until collections.length()) {
+                val collection = collections.optJSONObject(i)
+                if (collection == null || !scratchAnimalCards(collection, books)) allKnown = false
+            }
+            if (!allKnown && !skipConsume) return
+        }
+        if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) return
+        val name = ecosystem.ifBlank { bookId }
+        val result = try {
+            val response = AntDodoRpcCall.generateBookMedal(bookId)
+            if (response.isNullOrBlank()) null else JSONObject(response)
         } catch (t: Throwable) {
-            Log.printStackTrace(TAG, "isBookCollectedButMedalMissing err:", t)
+            if (t is CancellationException || t is InterruptedException) throw t
+            Log.runtime(TAG, "图鉴[$name]合成回执不明，回查本册状态")
             null
         }
-    }
-
-    private fun generateBookMedal(bookId: String, ecosystem: String): Boolean {
-        if (scratchCard?.value == true) {
-            val book = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
-            if (!ResChecker.checkRes(TAG, "合成前卡片查询失败：", book)) return false
-            val collections = book.getJSONObject("data").getJSONArray("animalForUserList")
-            var allKnown = true
-            val books = mutableMapOf(bookId to collections)
-            for (i in 0 until collections.length()) {
-                if (!scratchAnimalCards(collections.getJSONObject(i), books)) allKnown = false
+        if (result != null && !ResChecker.checkRes(TAG, result)) {
+            Log.error(TAG, "合成图鉴失败[$name]：${result.optString("resultDesc")}")
+            return
+        }
+        if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) return
+        val refreshed = JSONObject(AntDodoRpcCall.queryBookInfo(bookId))
+        if (!ResChecker.checkRes(TAG, "合成后图鉴回查失败：", refreshed)) {
+            TaskExecutionReport.current()?.recordException()
+            return
+        }
+        val after = refreshed.optJSONObject("data")
+        if (after == null || after.optJSONObject("animalBookResult")?.optString("bookId") != bookId ||
+            !isGeneratedBookStatus(after.optString("medalGenerationStatus"))
+        ) {
+            Log.error(TAG, "神奇物种勋章[$name]未确认生成")
+            TaskExecutionReport.current()?.recordException()
+            return
+        }
+        Log.dodo("神奇物种🦕勋章[$name]已生成")
+        val updated = after.optJSONArray("animalForUserList")
+        if (updated == null || updated.length() != collections.length()) {
+            Log.runtime(TAG, "勋章[$name]合成前后卡片列表不完整，库存未确认")
+            return
+        }
+        var changed = 0
+        for (i in 0 until collections.length()) {
+            val before = collections.optJSONObject(i)
+            val animalId = before?.optJSONObject("animal")?.optString("animalId").orEmpty()
+            val previous = before?.optJSONObject("collectDetail")?.optInt("count", -1) ?: -1
+            val current = (0 until updated.length()).asSequence().mapNotNull { updated.optJSONObject(it) }
+                .singleOrNull { it.optJSONObject("animal")?.optString("animalId") == animalId }
+                ?.optJSONObject("collectDetail")?.optInt("count", -1) ?: -1
+            if (animalId.isBlank() || previous < 0 || current < 0) {
+                Log.runtime(TAG, "勋章[$name]缺少对应卡片数量，库存未确认")
+                return
             }
-            if (!allKnown) return false
+            if (previous != current) {
+                changed++
+                if (skipConsume) Log.error(TAG, "勋章[$name]标记不消耗，卡片[$animalId]库存变化[$previous→$current]")
+            }
         }
-        val medalResponse = AntDodoRpcCall.generateBookMedal(bookId)
-        if (medalResponse.isNullOrEmpty()) {
-            Log.runtime(TAG, "generateBookMedal返回空，bookId=$bookId")
-            return false
-        }
-        val jo = JSONObject(medalResponse)
-        if (!ResChecker.checkRes(TAG, jo)) {
-            Log.dodo("合成图鉴失败[${ecosystem.ifBlank { bookId }}]：${jo.optString("resultDesc", jo.toString())}")
-            return false
-        }
-        Log.dodo("神奇物种🦕合成勋章[${ecosystem.ifBlank { bookId }}]")
-        return true
+        if (changed == 0) Log.dodo("勋章[$name]合成前后${collections.length()}种卡片数量不变")
+        else if (!skipConsume) Log.dodo("勋章[$name]合成前后有${changed}种卡片数量变化")
     }
 
     interface CollectToFriendType {
