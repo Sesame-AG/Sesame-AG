@@ -1,8 +1,7 @@
 package io.github.aoguai.sesameag.task.antMember
 
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
-import io.github.aoguai.sesameag.data.Status.Companion.hasFlagToday
-import io.github.aoguai.sesameag.data.StatusFlags
+import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
 import io.github.aoguai.sesameag.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -16,7 +15,8 @@ internal data class AntMemberPointWorkflowPlan(
 
 internal fun AntMember.prepareMemberPointWorkflows(
     scope: CoroutineScope,
-    deferredTasks: MutableList<Deferred<Unit>>
+    deferredTasks: MutableList<Deferred<Unit>>,
+    stageAwards: TaskFlowExecutionState,
 ): AntMemberPointWorkflowPlan {
     val plan = AntMemberPointWorkflowPlan(
         claimTaskAwards = memberTask?.value == true,
@@ -24,24 +24,14 @@ internal fun AntMember.prepareMemberPointWorkflows(
     )
 
     if (memberSign?.value == true) {
-        if (hasFlagToday(StatusFlags.FLAG_ANTMEMBER_MEMBER_SIGN_DONE)) {
-            Log.member("⏭️ 今天已处理过会员签到，跳过执行")
-        } else {
-            deferredTasks.add(scope.async(Dispatchers.IO) { doMemberSign() })
-        }
+        deferredTasks.add(scope.async(Dispatchers.IO) { doMemberSign(stageAwards) })
     }
 
     if (memberTask?.value == true) {
-        if (hasFlagToday(StatusFlags.FLAG_ANTMEMBER_MEMBER_TASK_EMPTY_TODAY)) {
-            Log.member("⏭️ 今日会员任务已处理，跳过执行")
-        } else {
-            deferredTasks.add(scope.async(Dispatchers.IO) { doAllMemberAvailableTaskCompat() })
-        }
+        deferredTasks.add(scope.async(Dispatchers.IO) { doAllMemberAvailableTaskCompat() })
     }
 
-    if ((memberSign?.value == true || memberTask?.value == true) &&
-        !hasFlagToday(StatusFlags.FLAG_ANTMEMBER_MEMBER_TASK_EMPTY_TODAY)
-    ) {
+    if (memberSign?.value == true || memberTask?.value == true) {
         deferredTasks.add(scope.async(Dispatchers.IO) {
             memberFloatingBallQueue.submit { doMemberGameEntrance() }
         })
@@ -54,14 +44,17 @@ internal fun AntMember.prepareMemberPointWorkflows(
     return plan
 }
 
-internal suspend fun AntMember.finishMemberPointWorkflows(plan: AntMemberPointWorkflowPlan) {
+internal suspend fun AntMember.finishMemberPointWorkflows(
+    plan: AntMemberPointWorkflowPlan,
+    stageAwards: TaskFlowExecutionState,
+) {
     if (plan.claimTaskAwards) {
         if (ApplicationHookConstants.isOffline()) {
             Log.member("⏭️ 当前处于离线模式，跳过会员阶段奖励领取")
         } else {
-            val acceptedRewardCount = collectMemberTaskProcessAwards()
-            if (acceptedRewardCount > 0) {
-                Log.member("🎯 会员阶段奖励领取请求已受理，共${acceptedRewardCount}项")
+            val confirmedCount = collectMemberTaskProcessAwards(stageAwards)
+            if (confirmedCount > 0) {
+                Log.member("🎯 会员阶段奖励已领取，共${confirmedCount}项")
             }
         }
     }

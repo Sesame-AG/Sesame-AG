@@ -2785,6 +2785,36 @@ object RpcTrafficCapture {
                 }
             }
         }
+        if (event.phase == TrafficPhase.RESPONSE) {
+            // 外层受理与内层发奖可能相反，保留正文中的实际布尔值。
+            for (key in listOf("provideRightsSuccess", "receivedPrize")) {
+                val flag = root.opt(key) ?: root.optJSONObject("data")?.opt(key)
+                if (flag is Boolean) refs.put(key, flag)
+            }
+            if (event.method == "unknown") {
+                val result = root.optJSONObject("fetchedData")?.optJSONObject("resultData")
+                    ?: root.optJSONObject("resultData")
+                val categories = result?.optJSONArray("categoryTaskList") ?: return refs
+                val entries = JSONArray()
+                for (i in 0 until categories.length()) {
+                    val tasks = categories.optJSONObject(i)?.optJSONArray("taskProcessVOList") ?: continue
+                    for (j in 0 until tasks.length()) {
+                        val task = tasks.optJSONObject(j) ?: continue
+                        val entry = JSONObject()
+                        val config = task.optJSONObject("simpleTaskConfig")
+                        val configId = task.opt("taskConfigId") ?: config?.opt("configId")
+                        if (configId is String || configId is Number) entry.put("taskConfigId", configId)
+                        for (key in listOf("status", "subStatus", "taskProcessStatus")) {
+                            val value = task.opt(key)
+                            if (value is String || value is Number) entry.put(key, value)
+                        }
+                        if (entry.length() > 0) entries.put(entry)
+                    }
+                }
+                if (entries.length() > 0) refs.put("data", entries)
+                return refs
+            }
+        }
         // 仅索引本条记录实际携带的业务字段。响应中的任务参数不是请求，不据此补造 requestId。
         val argument = root.optJSONArray("arguments")?.optJSONObject(1)?.opt("value")
         val mtopTask = event.method in mtopTaskMethods

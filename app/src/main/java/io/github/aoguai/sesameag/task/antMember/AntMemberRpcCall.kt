@@ -166,10 +166,10 @@ object AntMemberRpcCall {
     }
 
     @JvmStatic
-    fun queryMemberSigninCalendar(): String {
+    fun queryMemberSigninCalendar(autoSignIn: Boolean): String {
         val args =
             JSONObject().apply {
-                put("autoSignIn", true)
+                put("autoSignIn", autoSignIn)
                 put("chInfo", "memberHomePage_ch_mytab")
                 put("invitorUserId", "")
                 put("sceneCode", "QUERY")
