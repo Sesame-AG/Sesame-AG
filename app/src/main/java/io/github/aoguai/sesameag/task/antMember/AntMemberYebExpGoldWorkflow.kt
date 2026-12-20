@@ -296,7 +296,7 @@ private class YebExpGoldTaskFlowAdapter(
         val prizes = verifiedTask?.optJSONArray("prizeList")
         val received = verifiedTask?.optString("taskProcessStatus") == "RECEIVE_SUCCESS" &&
             prizes != null && (0 until prizes.length()).any { prizes.optJSONObject(it)?.optString("sendStatus") == "SUCCESS" }
-        if (isYebExpGoldSuccess(verified) && received && prizes != null) {
+        if (isYebExpGoldSuccess(verified) && received) {
             markYebExpGoldTaskGroupHandledToday(group)
             for (index in 0 until prizes.length()) {
                 val prize = prizes.optJSONObject(index) ?: continue
