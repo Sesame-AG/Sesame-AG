@@ -2,6 +2,7 @@ package io.github.aoguai.sesameag.task.antForest
 
 
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
+import io.github.aoguai.sesameag.hook.internal.MtopTaskCall
 import io.github.aoguai.sesameag.task.common.DeferredReason
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
 import io.github.aoguai.sesameag.task.common.TaskFlowAdapter
@@ -9,9 +10,11 @@ import io.github.aoguai.sesameag.task.common.TaskFlowEngine
 import io.github.aoguai.sesameag.task.common.TaskFlowItem
 import io.github.aoguai.sesameag.task.common.TaskFlowPhase
 import io.github.aoguai.sesameag.task.common.TaskRpcFailureType
+import io.github.aoguai.sesameag.util.JsonUtil
 import io.github.aoguai.sesameag.util.ResChecker
 import io.github.aoguai.sesameag.util.Log
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -87,6 +90,155 @@ object GreenLife {
     fun resetForestMarketRound() {
         unsupportedMarketWarnings.clear()
         unsupportedMarketSourcesThisRound.clear()
+    }
+
+    private const val TMALL_MARKET_LIST_API = "mtop.tmall.play.task.alipay.list.query"
+    private const val TMALL_MARKET_TRIGGER_API = "mtop.tmall.play.task.alipay.trigger"
+    private const val TMALL_MARKET_AWARD_API = "mtop.tmall.play.task.alipay.award"
+    private const val TMALL_MARKET_REFERER = "https://pages.tmall.com/"
+
+    /** 天猫森林集市：按任务列表返回的 taskQueryParam 触发并领取，不按标题推断动作。 */
+    @JvmStatic
+    fun TmallForestMarket() {
+        if (ApplicationHookConstants.isOffline()) return
+        try {
+            val listData = JSONObject().put("channelCode", "antForest").put("sceneId", "8438")
+            val listed = callTmallMarket(TMALL_MARKET_LIST_API, listData)
+            val tasks = extractTmallTasks(listed)
+            if (tasks.isEmpty()) {
+                logTmallMarketFailure(TMALL_MARKET_LIST_API, listed)
+                return
+            }
+            var acted = false
+            for (task in tasks) {
+                if (ApplicationHookConstants.isOffline()) return
+                if (advanceTmallTask(task)) acted = true
+            }
+            if (acted) {
+                val refreshed = callTmallMarket(TMALL_MARKET_LIST_API, listData)
+                val latest = extractTmallTasks(refreshed)
+                val summary = latest.joinToString("、") { task ->
+                    val type = task.optString("taskBizType")
+                    val status = task.optString("taskStatus")
+                    val times = task.optJSONObject("taskProgress")?.optInt("times", -1) ?: -1
+                    "$type=$status($times)"
+                }
+                Log.forest("天猫森林集市回查：${summary.ifBlank { "未返回任务" }}")
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            Log.error(TAG, "天猫森林集市执行失败：${t.message}")
+        }
+    }
+
+    private fun callTmallMarket(api: String, data: JSONObject): JSONObject? {
+        var started = false
+        val raw = MtopTaskCall.call(api, data, TMALL_MARKET_REFERER) { started = true }
+        val response = JsonUtil.parseJSONObjectOrNull(raw)
+        if (response == null) {
+            Log.error(TAG, "天猫森林集市[$api]返回无法解析${if (started) "，写入结果未知" else ""}")
+            return null
+        }
+        return response
+    }
+
+    private fun isTmallSuccess(response: JSONObject): Boolean {
+        val ret = response.optJSONArray("ret")
+        if (ret != null && (0 until ret.length()).any { ret.optString(it).startsWith("SUCCESS::") }) return true
+        return response.optString("api").isNotBlank() && response.optJSONObject("data") != null &&
+            ret == null
+    }
+
+    private fun extractTmallTasks(response: JSONObject?): List<JSONObject> {
+        if (response == null || !isTmallSuccess(response)) return emptyList()
+        val data = response.optJSONObject("data") ?: return emptyList()
+        val result = data.optJSONArray("result") ?: return emptyList()
+        return (0 until result.length()).mapNotNull { result.optJSONObject(it) }
+    }
+
+    private fun extractTmallTask(response: JSONObject?): JSONObject? {
+        if (response == null || !isTmallSuccess(response)) return null
+        val data = response.optJSONObject("data") ?: return null
+        val result = data.optJSONArray("result")
+        if (result != null) return result.optJSONObject(0)
+        if (data.optString("taskId").isNotBlank() || data.optString("taskStatus").isNotBlank()) return data
+        return data.optJSONObject("task") ?: data.optJSONObject("taskInfo")
+    }
+
+    private fun logTmallMarketFailure(api: String, response: JSONObject?) {
+        if (response == null) return
+        val ret = response.optJSONArray("ret")?.let { array ->
+            (0 until array.length()).joinToString(",") { array.optString(it) }
+        }.orEmpty()
+        val message = response.optString("desc").ifBlank { response.optString("message") }
+            .ifBlank { response.optString("resultDesc") }
+        Log.error(TAG, "天猫森林集市[$api]未返回任务：ret=$ret${if (message.isNotBlank()) " msg=$message" else ""}")
+    }
+
+    private fun advanceTmallTask(task: JSONObject): Boolean {
+        val type = task.optString("taskBizType")
+        val status = task.optString("taskStatus")
+        var current = task
+        var acted = false
+        if (status == "AWARDING") return awardTmallTask(current)
+        if (status == "COMPLETE" || status == "RECEIVED" || status == "DONE") return false
+        if (status != "ACCEPTED" && status != "CURRENT_COMPLETE" && status != "TODO") {
+            Log.runtime(TAG, "天猫森林集市[$type]状态${status}未处理")
+            return false
+        }
+        if (type != "VISIT" && type != "GOODS_CLICK") {
+            Log.runtime(TAG, "天猫森林集市[$type]暂无可确认动作")
+            return false
+        }
+        val initialTimes = current.optJSONObject("taskProgress")?.optInt("times", -1) ?: -1
+        val need = current.optJSONObject("taskProgress")?.optInt("needTimes", -1) ?: -1
+        val max = current.optJSONObject("taskProgress")?.optInt("maxTimes", 1) ?: 1
+        val limit = when {
+            need > 0 -> need
+            max > 0 -> max
+            else -> if (type == "GOODS_CLICK") 3 else 1
+        }.coerceIn(1, 10)
+        var attempts = 0
+        var lastTimes = initialTimes
+        while (attempts < limit) {
+            if (ApplicationHookConstants.isOffline()) break
+            val param = current.optJSONObject("taskQueryParam") ?: break
+            val triggered = callTmallMarket(TMALL_MARKET_TRIGGER_API, JSONObject(param.toString()))
+            val next = extractTmallTask(triggered)
+            if (next == null) {
+                logTmallMarketFailure(TMALL_MARKET_TRIGGER_API, triggered)
+                break
+            }
+            acted = true
+            attempts++
+            current = next
+            val nextStatus = current.optString("taskStatus")
+            if (nextStatus == "AWARDING") return awardTmallTask(current) || acted
+            if (nextStatus == "COMPLETE" || nextStatus == "RECEIVED" || nextStatus == "DONE") return true
+            val times = current.optJSONObject("taskProgress")?.optInt("times", -1) ?: -1
+            if (type == "VISIT" && times <= lastTimes) break
+            if (times >= 0 && lastTimes >= 0 && times <= lastTimes) break
+            lastTimes = if (times >= 0) times else lastTimes
+            if (nextStatus != "ACCEPTED" && nextStatus != "CURRENT_COMPLETE" && nextStatus != "TODO") break
+        }
+        return acted
+    }
+
+    private fun awardTmallTask(task: JSONObject): Boolean {
+        val param = task.optJSONObject("taskQueryParam") ?: return false
+        val awarded = callTmallMarket(TMALL_MARKET_AWARD_API, JSONObject(param.toString()))
+        val next = extractTmallTask(awarded)
+        if (next == null) {
+            logTmallMarketFailure(TMALL_MARKET_AWARD_API, awarded)
+            return false
+        }
+        val status = next.optString("taskStatus")
+        val rewards = next.optJSONArray("rewards")
+        val rewardText = if (rewards != null) (0 until rewards.length()).joinToString("、") { index ->
+            rewards.optJSONObject(index)?.optJSONObject("result")?.optString("amountDesc").orEmpty()
+        }.trim('、') else ""
+        Log.forest("天猫森林集市${next.optString("taskBizType")}领奖回查：$status${if (rewardText.isNotBlank()) " 奖励$rewardText" else ""}")
+        return status == "COMPLETE" || status == "RECEIVED" || status == "DONE"
     }
 
     fun checkIn() {

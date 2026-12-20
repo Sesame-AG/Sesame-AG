@@ -281,6 +281,7 @@ internal suspend fun AntForest.runForestHomeFollowUpWorkflow(
         {
             if (forestMarket?.value == true) {
                 GreenLife.ForestMarket("GREEN_LIFE")
+                GreenLife.TmallForestMarket()
                 GreenLife.checkIn()
                 tc.countDebug("森林集市")
             }
