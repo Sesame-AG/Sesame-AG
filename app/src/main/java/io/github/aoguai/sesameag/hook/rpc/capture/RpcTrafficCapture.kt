@@ -1014,32 +1014,53 @@ object RpcTrafficCapture {
                                 }
                                 if (!alreadyCompleted) {
                                     if (associated != null && args.getOrNull(1) != null) {
-                                        recordHostResponse(associated, payload, note = responseNote)
+                                        recordHostResponse(associated, args.getOrNull(1)?.toString() ?: payload, note = responseNote)
                                     } else if (associated != null) {
                                         recordHostResponse(associated, payload, terminal = false, note = "response_body_not_observed; $responseNote")
                                     } else {
                                         val api = args.getOrNull(0) as? String ?: "${targetClass.name}#$methodName"
-                                        val note = buildString {
-                                            if (args.getOrNull(1) == null) append("response_body_not_observed; ")
-                                            append("no_request_object; ")
-                                            if (api in mtopTaskMethods) {
-                                                // 同名在途请求只能说明采集入口有命中，不能用于配对并发回调。
-                                                val pendingCount = pendingAriverRequestsById.values.count { it.method == api }
-                                                append("pending_same_api=$pendingCount; ")
+                                        val candidates = if (api.startsWith("http://") || api.startsWith("https://") || api in mtopTaskMethods) {
+                                            synchronized(pendingLock) {
+                                                pendingAriverRequestsById.values.filter { item ->
+                                                    val requestUrl = item.bridgeRequestUrl
+                                                    item.source == TrafficSource.MINI_HTTP &&
+                                                        (item.method == api || requestUrl?.substringBefore('?') == api.substringBefore('?'))
+                                                }
                                             }
-                                            append(responseNote)
+                                        } else emptyList()
+                                        val matched = candidates.singleOrNull()
+                                        if (matched != null) {
+                                            val body = args.getOrNull(1)?.toString()
+                                            recordHostResponse(
+                                                matched,
+                                                body ?: payload,
+                                                terminal = body != null,
+                                                note = if (body == null) "response_body_not_observed; $responseNote" else responseNote,
+                                            )
+                                        } else {
+                                            val note = buildString {
+                                                if (args.getOrNull(1) == null) append("response_body_not_observed; ")
+                                                if (candidates.size > 1) append("ambiguous_same_api; ")
+                                                else append("no_request_object; ")
+                                                if (api.startsWith("http")) append("url=$api; ")
+                                                if (api in mtopTaskMethods || candidates.isNotEmpty()) {
+                                                    // 同名在途请求只能说明采集入口有命中，不能用于配对并发回调。
+                                                    append("pending_same_api=${candidates.size}; ")
+                                                }
+                                                append(responseNote)
+                                            }
+                                            emit(
+                                                RpcTrafficEvent(
+                                                    title = TrafficSource.MINI_HTTP.title,
+                                                    phase = TrafficPhase.RESPONSE,
+                                                    source = TrafficSource.MINI_HTTP,
+                                                    method = api,
+                                                    payload = payload,
+                                                    note = note,
+                                                    correlationStatus = if (candidates.size > 1) "AMBIGUOUS" else "UNMATCHED",
+                                                ),
+                                            )
                                         }
-                                        emit(
-                                            RpcTrafficEvent(
-                                                title = TrafficSource.MINI_HTTP.title,
-                                                phase = TrafficPhase.RESPONSE,
-                                                source = TrafficSource.MINI_HTTP,
-                                                method = api,
-                                                payload = payload,
-                                                note = note,
-                                                correlationStatus = "UNMATCHED",
-                                            ),
-                                        )
                                     }
                                 }
                                 null
@@ -1167,29 +1188,69 @@ object RpcTrafficCapture {
                                 val payload = snapshotMiniHttpArguments(method, args)
                                 val methodName = "${targetClass.name}#${method.name}"
                                 if (isRequest) {
-                                    val rawUrl = runCatching {
-                                        args.getOrNull(1)?.let { JSONObject(it.toString()).optString("url") }
-                                    }.getOrNull().orEmpty()
+                                    val requestObject = runCatching {
+                                        args.getOrNull(1)?.let { JSONObject(it.toString()) }
+                                    }.getOrNull()
+                                    val rawUrl = requestObject?.optString("url").orEmpty()
+                                    val httpMethod = requestObject?.optString("method").orEmpty().ifBlank { "GET" }.uppercase()
+                                    val endpoint = runCatching { java.net.URI(rawUrl) }.getOrNull()?.let { uri ->
+                                        val host = uri.host.orEmpty()
+                                        val path = uri.path.orEmpty()
+                                        if (host.isNotBlank()) "$host$path" else rawUrl.substringBefore('?')
+                                    } ?: rawUrl.substringBefore('?')
                                     pending = PendingHostRequest(
                                         requestId = newRequestId(),
-                                        method = methodName,
+                                        method = if (endpoint.isBlank()) methodName else "HTTP $httpMethod $endpoint",
                                         requestPayload = payload,
                                         startedAtMs = System.currentTimeMillis(),
                                         source = TrafficSource.MINI_HTTP,
                                         bridgeRequestUrl = rawUrl,
-                                    ).also(::recordHostRequest)
+                                    ).also { request ->
+                                        request.httpMethod = httpMethod
+                                        recordHostRequest(request)
+                                    }
                                 } else {
-                                    // 桥回调没有请求对象，URL 和页面不能区分同页的并发请求。
-                                    val note = if (args.getOrNull(1) == null) "response_body_not_observed; " else ""
-                                    emit(RpcTrafficEvent(
-                                        title = TrafficSource.MINI_HTTP.title,
-                                        phase = TrafficPhase.RESPONSE,
-                                        source = TrafficSource.MINI_HTTP,
-                                        method = methodName,
-                                        payload = payload,
-                                        note = "${note}no_request_object; ${recordHttpResponseCallSite(method)}",
-                                        correlationStatus = "UNMATCHED",
-                                    ))
+                                    // XRiver 响应自带 URL，可与同会话同 URL 的唯一在途请求关联。
+                                    val responseUrl = args.getOrNull(0)?.toString().orEmpty()
+                                    val responseBody = args.getOrNull(1)?.toString()
+                                    val responseEndpoint = runCatching { java.net.URI(responseUrl) }.getOrNull()?.let { uri ->
+                                        val host = uri.host.orEmpty()
+                                        val path = uri.path.orEmpty()
+                                        if (host.isNotBlank()) "$host$path" else responseUrl.substringBefore('?')
+                                    } ?: responseUrl.substringBefore('?')
+                                    val candidates = synchronized(pendingLock) {
+                                        pendingAriverRequestsById.values.filter { item ->
+                                            val requestUrl = item.bridgeRequestUrl
+                                            item.source == TrafficSource.MINI_HTTP && requestUrl != null &&
+                                                requestUrl.substringBefore('?') == responseUrl.substringBefore('?')
+                                        }
+                                    }
+                                    val matched = candidates.singleOrNull()
+                                    if (matched != null) {
+                                        recordHostResponse(
+                                            matched,
+                                            responseBody,
+                                            terminal = responseBody != null,
+                                            note = if (responseBody == null) "response_body_not_observed; bridge_response" else "bridge_response",
+                                        )
+                                    } else {
+                                        val note = buildString {
+                                            if (responseBody == null) append("response_body_not_observed; ")
+                                            if (candidates.size > 1) append("ambiguous_request_url; ")
+                                            else append("no_request_object; ")
+                                            if (responseEndpoint.isNotBlank()) append("url=$responseEndpoint; ")
+                                            append(recordHttpResponseCallSite(method))
+                                        }
+                                        emit(RpcTrafficEvent(
+                                            title = TrafficSource.MINI_HTTP.title,
+                                            phase = TrafficPhase.RESPONSE,
+                                            source = TrafficSource.MINI_HTTP,
+                                            method = if (responseEndpoint.isBlank()) methodName else "HTTP $responseEndpoint",
+                                            payload = payload,
+                                            note = note,
+                                            correlationStatus = if (candidates.size > 1) "AMBIGUOUS" else "UNMATCHED",
+                                        ))
+                                    }
                                 }
                             }
                         }.onFailure {
@@ -1431,10 +1492,28 @@ object RpcTrafficCapture {
     private fun recordNativeHttpRequest(requestObject: Any, origin: String): PendingHostRequest {
         val existing = peekPendingAriverRequest(requestObject) ?: pendingHttpDispatch(requestObject)
         val payload = snapshotMiniHttpValue(requestObject, IdentityHashMap(), expandFields = true).toString()
+        val requestUrl = runCatching {
+            (findField(requestObject.javaClass, "mUrl")?.get(requestObject) as? String)
+                ?: findMethod(requestObject.javaClass, "getUrl", 0)?.invoke(requestObject) as? String
+                ?: (findField(requestObject.javaClass, "mRawUrl")?.get(requestObject) as? String)
+        }.getOrNull().orEmpty()
+        val requestHttpMethod = runCatching {
+            findField(requestObject.javaClass, "requestMethod")?.get(requestObject) as? String
+        }.getOrNull().orEmpty().ifBlank { "GET" }.uppercase()
+        val endpoint = if (requestUrl.isBlank()) "" else runCatching { java.net.URI(requestUrl) }.getOrNull()?.let { uri ->
+            val host = uri.host.orEmpty()
+            val path = uri.path.orEmpty()
+            if (host.isNotBlank()) "$host$path" else requestUrl.substringBefore('?')
+        } ?: requestUrl.substringBefore('?')
+        val normalizedMethod = if (endpoint.isBlank()) origin else "HTTP $requestHttpMethod $endpoint"
         val pending = existing ?: PendingHostRequest(
-            requestId = newRequestId(), method = origin, requestPayload = payload,
+            requestId = newRequestId(), method = normalizedMethod, requestPayload = payload,
             startedAtMs = System.currentTimeMillis(), source = TrafficSource.MINI_HTTP,
-        ).also(::recordHostRequest)
+            bridgeRequestUrl = requestUrl.takeIf { it.isNotBlank() },
+        ).also { request ->
+            request.httpMethod = requestHttpMethod
+            recordHostRequest(request)
+        }
         if (existing != null) emit(RpcTrafficEvent(
             title = pending.source.title, phase = TrafficPhase.REQUEST, source = pending.source,
             method = pending.method, requestId = pending.requestId, payload = payload,
@@ -1473,13 +1552,27 @@ object RpcTrafficCapture {
                             val payload = snapshotMiniHttpArguments(method, chain.args.toList(), setOf(0))
                             val httpMethod = findField(requestObject.javaClass, "requestMethod")?.get(requestObject) as? String
                             val existing = peekPendingAriverRequest(requestObject) ?: pendingHttpDispatch(requestObject)
+                            val requestUrl = runCatching {
+                                (findField(requestObject.javaClass, "mUrl")?.get(requestObject) as? String)
+                                    ?: (findField(requestObject.javaClass, "mRawUrl")?.get(requestObject) as? String)
+                            }.getOrNull().orEmpty()
+                            val endpoint = if (requestUrl.isBlank()) "" else runCatching { java.net.URI(requestUrl) }.getOrNull()?.let { uri ->
+                                val host = uri.host.orEmpty()
+                                val path = uri.path.orEmpty()
+                                if (host.isNotBlank()) "$host$path" else requestUrl.substringBefore('?')
+                            } ?: requestUrl.substringBefore('?')
                             val request = existing ?: PendingHostRequest(
                                 requestId = newRequestId(),
-                                method = "${targetClass.name}#$methodName",
+                                method = if (endpoint.isBlank()) "${targetClass.name}#$methodName"
+                                    else "HTTP ${httpMethod.orEmpty().ifBlank { "GET" }.uppercase()} $endpoint",
                                 requestPayload = payload,
                                 startedAtMs = System.currentTimeMillis(),
                                 source = TrafficSource.MINI_HTTP,
-                            ).also(::recordHostRequest)
+                                bridgeRequestUrl = requestUrl.takeIf { it.isNotBlank() },
+                            ).also { item ->
+                                item.httpMethod = httpMethod
+                                recordHostRequest(item)
+                            }
                             if (existing != null) emit(
                                 RpcTrafficEvent(
                                     title = request.source.title,
@@ -2791,6 +2884,38 @@ object RpcTrafficCapture {
                 val flag = root.opt(key) ?: root.optJSONObject("data")?.opt(key)
                 if (flag is Boolean) refs.put(key, flag)
             }
+            if (event.source == TrafficSource.MINI_HTTP && event.method.startsWith("HTTP ")) {
+                val rawBody = root.optJSONArray("arguments")?.optJSONObject(1)?.opt("value") ?: root
+                val bodyObject = when (rawBody) {
+                    is JSONObject -> rawBody
+                    is String -> parsePayloadForEvent(rawBody) as? JSONObject
+                    else -> null
+                }
+                if (bodyObject != null) {
+                    val containers = listOf(bodyObject, bodyObject.optJSONObject("data"), bodyObject.optJSONObject("result"))
+                        .filterNotNull()
+                    containers.forEach { container ->
+                        structuredReferenceKeys.forEach { key ->
+                            if (!refs.has(key) && container.has(key) && !container.isNull(key)) {
+                                refs.put(key, container.opt(key))
+                            }
+                        }
+                        listOf(
+                            "success", "isSuccess", "code", "resultCode", "ret", "msg", "message", "desc", "state", "status",
+                            "errorCode", "errorMsg", "awardCount", "incAwardCount", "rewardCount", "amount", "progress",
+                            "taskStatus", "taskProgress", "taskQueryParam", "rewards",
+                        ).forEach { key ->
+                            if (!refs.has(key) && container.has(key) && !container.isNull(key)) {
+                                val value = container.opt(key)
+                                if (value is JSONObject || value is JSONArray || value is String || value is Number || value is Boolean) {
+                                    refs.put(key, value)
+                                }
+                            }
+                        }
+                    }
+                    return refs
+                }
+            }
             if (event.method == "unknown") {
                 val result = root.optJSONObject("fetchedData")?.optJSONObject("resultData")
                     ?: root.optJSONObject("resultData")
@@ -2825,7 +2950,7 @@ object RpcTrafficCapture {
                 val params = objectAtPath(root, "fetchedData.params") ?: root.optJSONObject("params") ?: root
                 params.opt("dataText") ?: params.opt("data") ?: params
             }
-            event.method == "$XRIVER_REQUEST_CLASS#handleRequest" && argument is JSONArray -> {
+            (event.method == "$XRIVER_REQUEST_CLASS#handleRequest" || event.method.startsWith("HTTP ")) && argument is JSONArray -> {
                 (0 until argument.length()).firstNotNullOfOrNull { index ->
                     val entry = argument.optJSONObject(index) ?: return@firstNotNullOfOrNull null
                     if (entry.optString("key") == "data") entry.opt("value") else null
@@ -2852,10 +2977,10 @@ object RpcTrafficCapture {
         val keys = if (mtopTask) {
             listOf(
                 "id", "taskId", "taskType", "taskBizType", "status", "taskStatus", "complete", "errorCode", "canRetry",
-                "sceneId", "activityId", "deliveryId", "awardIndex",
+                "sceneId", "activityId", "deliveryId", "awardIndex", "actionType",
             )
         } else {
-            listOf("appId", "gameAppId", "gameId", "gameModuleId", "gameid", "eventId", "playTime", "action_code")
+            listOf("appId", "gameAppId", "gameId", "gameModuleId", "gameid", "eventId", "playTime", "action_code", "actionCode", "channel", "source")
         }
         for (index in 0 until rows.length()) {
             val row = rows.optJSONObject(index) ?: continue
@@ -2865,8 +2990,15 @@ object RpcTrafficCapture {
                 if (value is Number || value is Boolean || value is String) entry.put(key, value)
             }
             if (mtopTask) {
+                row.optJSONObject("appearanceInfo")?.optString("actionType")?.takeIf(String::isNotBlank)?.let { actionType ->
+                    if (!entry.has("actionType")) entry.put("actionType", actionType)
+                }
                 for (key in listOf("progress", "taskProgress", "taskParams", "taskQueryParam")) {
                     val nested = row.optJSONObject(key) ?: continue
+                    if (key == "taskProgress" || key == "taskQueryParam") {
+                        entry.put(key, JSONObject(nested.toString()))
+                        continue
+                    }
                     val values = JSONObject()
                     for (name in listOf("times", "maxTimes", "needTimes", "loopTimes", "reachLimit", "status",
                         "sceneId", "activityId", "deliveryId", "awardIndex")) {
@@ -2875,6 +3007,7 @@ object RpcTrafficCapture {
                     }
                     if (values.length() > 0) entry.put(key, values)
                 }
+                row.optJSONArray("rewards")?.let { entry.put("rewards", it) }
             }
             if (entry.length() > 0) entries.put(entry)
         }
