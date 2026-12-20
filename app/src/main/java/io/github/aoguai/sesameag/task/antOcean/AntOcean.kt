@@ -1185,7 +1185,15 @@ class AntOcean : ModelTask() {
                         rights.opt("directReceiveAward") == false
                 } == true -> TaskFlowPhase.REWARD_READY
 
-                item.status == TaskStatus.TODO.name -> TaskFlowPhase.READY_TO_COMPLETE
+                item.status == TaskStatus.TODO.name -> {
+                    // 转化任务由游戏推进，摸鱼列表返回可领取后才执行领奖。
+                    if (!restoreScene && GameCenterPlayRpcCall.describeTask(item.raw).isGameTask &&
+                        GameCenterPlayRpcCall.resolveTaskAction(item.raw).action in setOf(
+                            GameCenterPlayRpcCall.TaskAction.DEFERRED,
+                            GameCenterPlayRpcCall.TaskAction.OWNER_BUSINESS,
+                        )
+                    ) TaskFlowPhase.BUSINESS_ACTION else TaskFlowPhase.READY_TO_COMPLETE
+                }
 
                 else -> TaskFlowPhase.UNKNOWN
             }
@@ -1223,9 +1231,15 @@ class AntOcean : ModelTask() {
                     )
                 }
                 Log.ocean("摸鱼任务🧾️[${item.title}]时长已上报")
-                // 时长 ACK 后显式完成摸鱼任务（抓包证实真实闭环为 submitUserPlayDurationAction → antiep.finishTask），
-                // 与同文件海洋任务路径 finishOceanGameTask 的融合模式一致
-                return handleAiFishFinishTask(item)
+                // 抓包中时长上报后任务列表直接转为 FINISHED，再由原任务列表确认与领奖，不额外提交普通完成动作。
+                return TaskFlowActionResult.defer(
+                    deferredReason = DeferredReason.STATE_CONFIRMATION,
+                    message = "摸鱼游戏时长已上报，回查任务列表及奖励",
+                    rpc = "GameCenterPlayRpcCall.submit",
+                    raw = duration.raw,
+                    detail = aiFishTaskActionDetail(item, "playDuration"),
+                    refreshAfterAction = true,
+                ).copy(submissionStarted = true)
             }
             if (gameDecision.action == GameCenterPlayRpcCall.TaskAction.LEGACY_EXTERNAL_REPORT && mappedTask != null) {
                 return kotlinx.coroutines.runBlocking {
@@ -1233,7 +1247,7 @@ class AntOcean : ModelTask() {
                         detail = aiFishTaskActionDetail(item, "gameReport"), logger = Log::ocean)
                 }
             }
-            if (gameDecision.action == GameCenterPlayRpcCall.TaskAction.DEFERRED &&
+            if (gameDecision.action in setOf(GameCenterPlayRpcCall.TaskAction.DEFERRED, GameCenterPlayRpcCall.TaskAction.OWNER_BUSINESS) &&
                 GameCenterPlayRpcCall.describeTask(item.raw).isGameTask) {
                 return TaskFlowActionResult.defer(DeferredReason.PREREQUISITE_PENDING, gameDecision.reason)
                     .copy(submissionStarted = false)
@@ -2863,19 +2877,24 @@ class AntOcean : ModelTask() {
                 rpc = "GameCenterPlayRpcCall.queryGameCenterHome",
                 raw = home.raw,
             )
+        var completedAny = false
+        var firstFailure: TaskFlowActionResult? = null
+        var lastRaw = ""
         for (index in 0 until games.length()) {
             val game = games.optJSONObject(index) ?: continue
             val gameId = game.optString("gameId")
             val appId = game.optString("appId")
             if (gameId.isBlank() || appId.isBlank() || !handledGames.add("${item.id}:${item.progress}:$gameId")) continue
-            val consult = GameCenterPlayRpcCall.consultGameFloatingBall(gameId, source, source, trafficDriverId)
+            val gameModuleId = game.optString("gameModuleId").ifBlank { game.optString("moduleId") }.ifBlank { source }
+            val consult = GameCenterPlayRpcCall.consultGameFloatingBall(gameId, gameModuleId, source, trafficDriverId)
             if (!consult.accepted) {
-                return TaskFlowActionResult.failure(
+                if (firstFailure == null) firstFailure = TaskFlowActionResult.failure(
                     failureType = consult.failureType,
                     message = "海洋游戏浮球查询失败",
                     rpc = "GameCenterPlayRpcCall.consultGameFloatingBall",
                     raw = consult.raw,
                 )
+                continue
             }
             val types = consult.response?.optJSONObject("data")?.optJSONArray("floatingBallTypeList") ?: continue
             if ((0 until types.length()).none { types.optString(it) == "CHANNEL_FLOATING_BALL" }) continue
@@ -2884,33 +2903,41 @@ class AntOcean : ModelTask() {
                 GameCenterPlayRpcCall.Contract(appId, (seconds.toLong() + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), source),
             )
             if (!duration.accepted) {
-                return TaskFlowActionResult.failure(
+                if (firstFailure == null) firstFailure = TaskFlowActionResult.failure(
                     failureType = duration.failureType,
                     message = "海洋游戏时长上报失败",
                     rpc = "GameCenterPlayRpcCall.submit",
                     raw = duration.raw,
                 )
+                continue
             }
             val complete = GameCenterPlayRpcCall.completeGameFloatingBall(
-                gameId, source, source, trafficDriverId, JSONArray().put("CHANNEL_FLOATING_BALL"),
+                gameId, gameModuleId, source, trafficDriverId, JSONArray().put("CHANNEL_FLOATING_BALL"),
             )
+            lastRaw = complete.raw
             if (!complete.accepted) {
-                return TaskFlowActionResult.failure(
+                if (firstFailure == null) firstFailure = TaskFlowActionResult.failure(
                     failureType = complete.failureType,
                     message = "海洋游戏浮球完成失败",
                     rpc = "GameCenterPlayRpcCall.completeGameFloatingBall",
                     raw = complete.raw,
                 )
+                continue
             }
-            Log.ocean("海洋任务🌊[${item.title}]频道浮球请求已受理，任务进度和拼图奖励尚未确认")
+            completedAny = true
+            Log.ocean("海洋任务🌊[${item.title}]频道游戏[$gameId]浮球请求已受理，等待任务列表确认进度")
+        }
+        if (completedAny) {
             return TaskFlowActionResult.defer(
                 deferredReason = DeferredReason.STATE_CONFIRMATION,
-                message = "海洋游戏浮球请求已受理",
+                message = "海洋游戏浮球请求已受理，刷新任务列表确认进度",
                 rpc = "GameCenterPlayRpcCall.completeGameFloatingBall",
-                raw = complete.raw,
+                raw = lastRaw,
+                detail = oceanTaskActionDetail(item, "channelGame"),
                 refreshAfterAction = true,
             ).copy(submissionStarted = true)
         }
+        firstFailure?.let { return it }
         return TaskFlowActionResult.defer(
             deferredReason = DeferredReason.NO_PROGRESS_COOLDOWN,
             message = "本次查询未找到可用频道浮球，未提交试玩",
@@ -2954,11 +2981,15 @@ class AntOcean : ModelTask() {
             )
         }
         Log.ocean("海洋任务🌊[${item.title}]时长已上报")
-        return handleOceanTaskFinish(
-            item = item,
-            response = AntOceanRpcCall.finishGameTask(item.sceneCode, item.type),
-            rpc = "AntOceanRpcCall.finishGameTask",
-        )
+        // 抓包显示时长上报后原任务列表即可转为 FINISHED；保持刷新确认，不额外提交普通完成动作。
+        return TaskFlowActionResult.defer(
+            deferredReason = DeferredReason.STATE_CONFIRMATION,
+            message = "海洋游戏时长已上报，刷新任务列表确认进度",
+            rpc = "GameCenterPlayRpcCall.submit",
+            raw = durationAck.raw,
+            detail = oceanTaskActionDetail(item, "playDuration"),
+            refreshAfterAction = true,
+        ).copy(submissionStarted = true)
     }
 
     private fun handleOceanTaskFinish(

@@ -159,6 +159,8 @@ object GameCenterPlayRpcCall {
             hasP2eFloatingBallProtocol(objects) ||
             urlParameters.valuesFor("gameAppId", "game_id").isNotEmpty() ||
             objects.any { objectValue ->
+                (!leyuan && objectValue.optString("taskType") == "GAME_TRAN_TASK" &&
+                    objectValue.optString("appId").isNotBlank() && objectValue.optString("gameId").isNotBlank()) ||
                 objectValue.optString("gameAppId").isNotBlank() ||
                     objectValue.optString("game_id").isNotBlank() ||
                     (!leyuan && objectValue.optString("appId").isNotBlank() && objectValue.optJSONArray("deliveryBenefitList") != null) ||
@@ -216,6 +218,20 @@ object GameCenterPlayRpcCall {
                 reason = "structured duration protocol",
             )
         }
+        // 海洋/摸鱼游戏合同在抓包中通过时长上报推进，任务描述未给出秒数时按抓包 30 秒分段上报并由原任务回查确认。
+        if (descriptor.contract == null && descriptor.gameAppId.isNotBlank() && descriptor.source.isNotBlank() &&
+            objects.any { value ->
+                val type = value.optString("taskType")
+                val scene = value.optString("sceneCode")
+                type.startsWith("AIFISH_") || type.contains("HAIYANG") || scene in setOf("ANTAIFISH", "ANTHAIYANG", "ANTOCEAN")
+            }
+        ) {
+            return TaskActionDecision(
+                action = TaskAction.DURATION_ONLY,
+                contract = Contract(descriptor.gameAppId, 30, descriptor.source),
+                reason = "captured ocean game duration contract",
+            )
+        }
         if (descriptor.gameTaskType.equals("chongzhi", ignoreCase = true)) {
             return TaskActionDecision(
                 action = TaskAction.DEFERRED,
@@ -240,6 +256,9 @@ object GameCenterPlayRpcCall {
                 mappedTask = mappedTask,
                 reason = "supported non-duration game action",
             )
+        }
+        if (!leyuan && objects.any { it.optString("taskType") == "GAME_TRAN_TASK" }) {
+            return ownerBusinessDecision("游戏转化进度由所属活动的任务列表确认")
         }
         if (descriptor.gameTaskType.equals("zhuanhua", ignoreCase = true) ||
             descriptor.componentScene == "outer_multi_type_task"
@@ -450,6 +469,8 @@ object GameCenterPlayRpcCall {
             .orEmpty()
 
     data class P2eFloatingBallContract(
+        val activityAppId: String = "",
+        val p2eVersion: String = "",
         val sceneId: String,
         val taskId: String,
         val moduleId: String,
@@ -841,14 +862,17 @@ object GameCenterPlayRpcCall {
     }
 
     fun consultP2eFloatingBall(contract: P2eFloatingBallContract): P2eFloatingBallConsultAck {
+        val request = JSONObject()
+            .put("__git", GAME_CENTER_GIT)
+            .put("gameId", contract.gameId)
+            .put("gameModuleId", contract.gameModuleId)
+            .put("source", contract.source)
+            .put("trafficDriverId", contract.trafficDriverId)
+        if (contract.activityAppId.isNotBlank()) request.put("appId", contract.activityAppId)
+        if (contract.p2eVersion.isNotBlank()) request.put("p2eVersion", contract.p2eVersion)
         val raw = requestRaw(
             METHOD_P2E_FLOATING_BALL_CONSULT,
-            JSONObject()
-                .put("__git", GAME_CENTER_GIT)
-                .put("gameId", contract.gameId)
-                .put("gameModuleId", contract.gameModuleId)
-                .put("source", contract.source)
-                .put("trafficDriverId", contract.trafficDriverId),
+            request,
         )
         val response = runCatching { JSONObject(raw) }.getOrNull()
         val timeSeconds = response?.let(::extractTimeSeconds)?.takeIf { it > 0 }
@@ -864,17 +888,20 @@ object GameCenterPlayRpcCall {
     }
 
     fun completeP2eFloatingBall(contract: P2eFloatingBallContract): FloatingBallAck {
+        val request = JSONObject()
+            .put("floatingBallTypeList", JSONArray().apply {
+                contract.floatingBallTypeList.filter { it.isNotBlank() }.forEach(::put)
+            })
+            .put("gameId", contract.gameId)
+            .put("gameModuleId", contract.gameModuleId)
+            .put("oriChInfo", contract.oriChInfo)
+            .put("source", contract.source)
+            .put("trafficDriverId", contract.trafficDriverId)
+        if (contract.activityAppId.isNotBlank()) request.put("appId", contract.activityAppId)
+        if (contract.p2eVersion.isNotBlank()) request.put("p2eVersion", contract.p2eVersion)
         val raw = requestRaw(
             METHOD_P2E_FLOATING_BALL_COMPLETE,
-            JSONObject()
-                .put("floatingBallTypeList", JSONArray().apply {
-                    contract.floatingBallTypeList.filter { it.isNotBlank() }.forEach(::put)
-                })
-                .put("gameId", contract.gameId)
-                .put("gameModuleId", contract.gameModuleId)
-                .put("oriChInfo", contract.oriChInfo)
-                .put("source", contract.source)
-                .put("trafficDriverId", contract.trafficDriverId),
+            request,
         )
         val response = runCatching { JSONObject(raw) }.getOrNull()
         return FloatingBallAck(

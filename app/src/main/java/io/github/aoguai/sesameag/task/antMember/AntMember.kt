@@ -4765,17 +4765,12 @@ class AntMember : ModelTask() {
         val allowSign = needSignIn && !TaskBlacklist.isTaskInBlacklist(goldTicketTaskBlacklistModule, signAction)
         val needHomeCheck = doSignIn && !hasFlagToday(StatusFlags.FLAG_ANTMEMBER_GOLD_TICKET_HOME_DONE)
         val needWelfareCheck = doSignIn && !hasFlagToday(StatusFlags.FLAG_ANTMEMBER_GOLD_TICKET_WELFARE_DONE)
-        val needConsume = doConsume && (
-            !UserDataStoreManager.getInstance(AccountSessionCoordinator.currentUserId() ?: UserMap.currentUid)
-                ?.get("goldTicketConsumePending", String::class.java).isNullOrBlank() ||
-                !hasFlagToday(StatusFlags.FLAG_ANTMEMBER_GOLD_TICKET_CONSUME_DONE)
-            )
 
         try {
             if (doSignIn) {
                 doGoldTicketGuess()
             }
-            if (!doSignIn && !needConsume) return
+            if (!doSignIn && !doConsume) return
             Log.member("开始执行黄金票...")
 
             if (needWelfareCheck) {
@@ -4826,7 +4821,7 @@ class AntMember : ModelTask() {
                 }
             }
 
-            if (needConsume) {
+            if (doConsume) {
                 doGoldTicketConsume()
             }
         } catch (e: Exception) {
@@ -5630,15 +5625,10 @@ class AntMember : ModelTask() {
     }
 
     /**
-     * 黄金票提取逻辑（`queryConsumeHome` + `submitConsume`）
+     * 黄金票提取：先核对原单，只有没有原单时才允许提交。
      */
     private fun doGoldTicketConsume(allowReplenish: Boolean = true) {
         val pendingKey = "goldTicketConsumePending"
-        if (TaskBlacklist.isTaskInBlacklist("AntMember", pendingKey)) {
-            Log.member("黄金票🎫[提取命中当日黑名单，跳过]")
-            return
-        }
-        var consumeDone = false
         var taskFailed = false
         val session = AccountSessionCoordinator.currentSession() ?: return
         val identity = AccountSessionIdentity(session.userId, session.sessionEpoch)
@@ -5651,126 +5641,168 @@ class AntMember : ModelTask() {
                 return
             }
             val pendingData = store.get(pendingKey, String::class.java)
-            if (pendingData != null) {
-                // 原单只用于防重放，不得在后续主轮或持久子任务中恢复查询、提取。
-                Log.member("黄金票🎫[跳过提取] 已有原单记录，不自动回查或重复提交")
-                return
-            }
-            Log.member("黄金票🎫[准备检查余额及提取]")
-
-            // 1. 调用新接口 queryConsumeHome 获取最新的资产信息
-            val queryRes = checkNotNull(AntMemberRpcCall.queryConsumeHome()) { "黄金票提取首页无返回" }
-            val queryJson = JSONObject(queryRes)
-            if (isMemberMarketingRpcRisk("AntMember.goldTicket.consumeQuery", queryJson)) return
-            if (!ResChecker.checkRes(TAG, queryJson)) {
-                TaskExecutionReport.current()?.recordException()
-                return
-            }
-
-            val result = queryJson.getJSONObject("result")
-
-            // 2. 获取余额
-            val assetInfo = result.getJSONObject("assetInfo")
-
-            val availableAmount = assetInfo.optInt("availableAmount", 0)
-            val minExchangeAmount = assetInfo.optInt("minExchangeAmount", 100)
-            val exchangeAmountUnit = assetInfo.optInt("exchangeAmountUnit", minExchangeAmount).coerceAtLeast(1)
-
-            // 3. 按接口返回的门槛与步长计算提取数量
-            val extractAmount = (availableAmount / exchangeAmountUnit) * exchangeAmountUnit
-
-            if (extractAmount < minExchangeAmount) {
-                Log.member("黄金票🎫[余额不足] 当前: $availableAmount，最低需$minExchangeAmount")
-                if (allowReplenish) {
-                    val replenishResult = ExchangeReplenisher.replenish(
-                        need = ExchangeEffectNeed.MEMBER_GOLD_TICKET,
-                        reason = "黄金票余额不足",
-                        maxCount = 1
-                    ) {
-                        queryGoldTicketHomeUpsert()
-                    }
-                    if (replenishResult == ExchangeReplenishResult.EXCHANGED) {
-                        Log.member("黄金票🎫[安心豆补兑成功] 重新检查可提取余额")
-                        doGoldTicketConsume(allowReplenish = false)
-                        return
-                    }
-                    if (replenishResult == ExchangeReplenishResult.RETRY_LATER) {
-                        Log.member("黄金票🎫[安心豆补兑暂不可用] 保留后续调度重试")
-                        return
-                    }
-                }
-                consumeDone = true
-                return
-            }
-
-            // 4. 获取必要参数 productId 和 bonusAmount
-            var productId = ""
-            val product = result.optJSONObject("product")
-            if (product != null) {
-                productId = product.optString("productId")
-            } else if (result.has("productList") && result.optJSONArray("productList") != null && (result.optJSONArray("productList")?.length()
-                    ?: 0) > 0
-            ) {
-                productId = result.optJSONArray("productList")?.optJSONObject(0)?.optString("productId") ?: ""
-            } else if (assetInfo.optJSONArray("mainExchangePrizeList")?.length() ?: 0 > 0) {
-                productId = assetInfo.optJSONArray("mainExchangePrizeList")?.optJSONObject(0)?.optString("bizNo") ?: ""
-            } else if (assetInfo.optJSONArray("footerExchangePrizeList")?.length() ?: 0 > 0) {
-                productId = assetInfo.optJSONArray("footerExchangePrizeList")?.optJSONObject(0)?.optString("bizNo") ?: ""
+            // 提取的当日停止条件只限制新提交，不能阻止查询已经受理的原单。
+            val writeOffNo = if (pendingData != null) {
+                val number = runCatching { JSONObject(pendingData).opt("writeOffNo") as? String }.getOrNull()
+                if (number.isNullOrBlank() && TaskBlacklist.isTaskInBlacklist("AntMember", pendingKey)) return
+                number
             } else {
-                val backupPrize = assetInfo.optJSONObject("backupPrize")
-                if (backupPrize != null && "GOLD".equals(backupPrize.optString("prizeType"), true)) {
-                    productId = backupPrize.optString("bizNo")
+                if (hasFlagToday(StatusFlags.FLAG_ANTMEMBER_GOLD_TICKET_CONSUME_DONE) ||
+                    TaskBlacklist.isTaskInBlacklist("AntMember", pendingKey)
+                ) return
+                Log.member("黄金票🎫[准备检查余额及提取]")
+
+                // 1. 调用新接口 queryConsumeHome 获取最新的资产信息
+                val queryRes = checkNotNull(AntMemberRpcCall.queryConsumeHome()) { "黄金票提取首页无返回" }
+                val queryJson = JSONObject(queryRes)
+                if (isMemberMarketingRpcRisk("AntMember.goldTicket.consumeQuery", queryJson)) return
+                if (!ResChecker.checkRes(TAG, queryJson)) {
+                    TaskExecutionReport.current()?.recordException()
+                    return
                 }
-            }
 
-            if (productId.isEmpty()) {
-                Log.error("黄金票🎫[提取异常] 未找到有效的基金ID")
-                return
-            }
+                val result = queryJson.getJSONObject("result")
 
-            var bonusAmount = 0
-            val bonusInfo = result.optJSONObject("bonusInfo")
-            if (bonusInfo != null) {
-                bonusAmount = bonusInfo.optInt("bonusAmount", 0)
-            }
+                // 2. 获取余额
+                val assetInfo = result.getJSONObject("assetInfo")
 
-            // 5. 提交提取
-            val exchangeMoney = result.optJSONObject("calcInfo")?.optString("exchangeMoney")
-                ?.takeIf { it.isNotBlank() } ?: String.format(Locale.US, "%.2f", extractAmount / 1000.0)
-            Log.member("黄金票🎫[开始提取] 计划: $extractAmount 份 => $exchangeMoney 元 (持有: $availableAmount)")
-            TaskExecutionReport.current()?.ensureCurrent(owner)
-            taskFailed = true
-            store.put(pendingKey, JSONObject().put("writeOffNo", "").toString())
-            val submitRes = AntMemberRpcCall.submitConsume(extractAmount, productId, bonusAmount)
+                val availableAmount = assetInfo.getInt("availableAmount")
+                val minExchangeAmount = assetInfo.optInt("minExchangeAmount", 100)
+                val exchangeAmountUnit = assetInfo.optInt("exchangeAmountUnit", minExchangeAmount).coerceAtLeast(1)
 
-            if (submitRes.isNullOrBlank()) {
-                Log.error("黄金票🎫[提取请求失败] 接口无返回，保留原记录以防重复提取")
-                return
-            }
+                // 3. 按接口返回的门槛与步长计算提取数量
+                val extractAmount = (availableAmount / exchangeAmountUnit) * exchangeAmountUnit
 
-            val submitJson = JSONObject(submitRes)
-            if (isMemberMarketingRpcRisk("AntMember.goldTicket.consumeSubmit", submitJson)) return
-            if (!ResChecker.checkRes(TAG, submitJson)) {
-                val submitDesc = submitJson.optString("resultDesc", submitJson.optString("memo"))
-                if (submitDesc.isNotBlank()) {
-                    Log.error("黄金票🎫[提取失败] $submitDesc")
+                if (extractAmount < minExchangeAmount) {
+                    Log.member("黄金票🎫[余额不足] 当前: $availableAmount，最低需$minExchangeAmount")
+                    if (allowReplenish) {
+                        val replenishResult = ExchangeReplenisher.replenish(
+                            need = ExchangeEffectNeed.MEMBER_GOLD_TICKET,
+                            reason = "黄金票余额不足",
+                            maxCount = 1
+                        ) {
+                            queryGoldTicketHomeUpsert()
+                        }
+                        if (replenishResult == ExchangeReplenishResult.EXCHANGED) {
+                            Log.member("黄金票🎫[安心豆补兑成功] 重新检查可提取余额")
+                            doGoldTicketConsume(allowReplenish = false)
+                            return
+                        }
+                        if (replenishResult == ExchangeReplenishResult.RETRY_LATER) {
+                            Log.member("黄金票🎫[安心豆补兑暂不可用] 保留后续调度重试")
+                            return
+                        }
+                    }
+                    // 后续领取或补兑会改变余额，当前不足不是当日终态。
+                    return
                 }
-                if (submitJson.has("success") && !submitJson.optBoolean("success")) {
-                    TaskExecutionReport.current()?.ensureCurrent(owner)
-                    store.remove(pendingKey)
-                }
-                return
-            }
 
-            val submitResult = submitJson.optJSONObject("result")
-            val writeOffNo = submitResult?.optString("writeOffNo").orEmpty()
-            if (writeOffNo.isNotBlank()) {
+                // 4. 获取必要参数 productId 和 bonusAmount
+                var productId = ""
+                val product = result.optJSONObject("product")
+                if (product != null) {
+                    productId = product.optString("productId")
+                } else if (result.has("productList") && result.optJSONArray("productList") != null && (result.optJSONArray("productList")?.length()
+                        ?: 0) > 0
+                ) {
+                    productId = result.optJSONArray("productList")?.optJSONObject(0)?.optString("productId") ?: ""
+                } else if (assetInfo.optJSONArray("mainExchangePrizeList")?.length() ?: 0 > 0) {
+                    productId = assetInfo.optJSONArray("mainExchangePrizeList")?.optJSONObject(0)?.optString("bizNo") ?: ""
+                } else if (assetInfo.optJSONArray("footerExchangePrizeList")?.length() ?: 0 > 0) {
+                    productId = assetInfo.optJSONArray("footerExchangePrizeList")?.optJSONObject(0)?.optString("bizNo") ?: ""
+                } else {
+                    val backupPrize = assetInfo.optJSONObject("backupPrize")
+                    if (backupPrize != null && "GOLD".equals(backupPrize.optString("prizeType"), true)) {
+                        productId = backupPrize.optString("bizNo")
+                    }
+                }
+
+                if (productId.isEmpty()) {
+                    Log.error("黄金票🎫[提取异常] 未找到有效的基金ID")
+                    return
+                }
+
+                var bonusAmount = 0
+                val bonusInfo = result.optJSONObject("bonusInfo")
+                if (bonusInfo != null) {
+                    bonusAmount = bonusInfo.optInt("bonusAmount", 0)
+                }
+
+                // 5. 提交提取
+                val exchangeMoney = result.optJSONObject("calcInfo")?.optString("exchangeMoney")
+                    ?.takeIf { it.isNotBlank() } ?: String.format(Locale.US, "%.2f", extractAmount / 1000.0)
+                Log.member("黄金票🎫[开始提取] 计划: $extractAmount 份 => $exchangeMoney 元 (持有: $availableAmount)")
                 TaskExecutionReport.current()?.ensureCurrent(owner)
-                store.put(pendingKey, JSONObject().put("writeOffNo", writeOffNo).toString())
-                // 警告：受理不等于到账；本次未确认业务结果即失败，不能用 pollingTimeStamp 无限续调。
-                Log.error("黄金票🎫[提取未确认到账] 申请已受理#$exchangeMoney 元#$extractAmount 份，保留单号，不自动回查或重提")
-            } else {
-                Log.error("黄金票🎫[提取请求失败] 未返回核销码，保留原记录以防重复提取")
+                taskFailed = true
+                store.put(pendingKey, JSONObject().put("writeOffNo", "").toString())
+                val submitRes = AntMemberRpcCall.submitConsume(extractAmount, productId, bonusAmount)
+
+                if (submitRes.isNullOrBlank()) {
+                    Log.error("黄金票🎫[提取请求失败] 接口无返回，保留原记录以防重复提取")
+                    return
+                }
+
+                val submitJson = JSONObject(submitRes)
+                if (isMemberMarketingRpcRisk("AntMember.goldTicket.consumeSubmit", submitJson)) return
+                val number = submitJson.optJSONObject("result")?.opt("writeOffNo") as? String
+                if (!number.isNullOrBlank()) {
+                    TaskExecutionReport.current()?.ensureCurrent(owner)
+                    store.put(pendingKey, JSONObject().put("writeOffNo", number).toString())
+                }
+                val rejected = submitJson.opt("success") == false
+                if (!ResChecker.checkRes(TAG, submitJson) || rejected) {
+                    val submitDesc = submitJson.optString("resultDesc", submitJson.optString("memo"))
+                    if (rejected && number.isNullOrBlank()) {
+                        TaskExecutionReport.current()?.ensureCurrent(owner)
+                        store.remove(pendingKey)
+                        Log.error("黄金票🎫[提取失败] $submitDesc")
+                    } else {
+                        Log.error("黄金票🎫[提取结果未知] 保留原单，不重复提交 $submitDesc")
+                    }
+                    return
+                }
+                number
+            }
+            if (writeOffNo.isNullOrBlank()) {
+                taskFailed = true
+                Log.error("黄金票🎫[提取结果未知] 原单缺少核销码，保留记录，请核对提取明细")
+                return
+            }
+
+            taskFailed = false
+            repeat(2) { attempt ->
+                TaskExecutionReport.current()?.ensureCurrent(owner)
+                val response = checkNotNull(AntMemberRpcCall.queryConsumeResult(writeOffNo)) { "黄金票提取结果无返回" }
+                val resultJson = JSONObject(response)
+                if (isMemberMarketingRpcRisk("AntMember.goldTicket.consumeResult", resultJson)) return
+                if (!ResChecker.checkRes(TAG, resultJson) || resultJson.opt("success") == false) {
+                    TaskExecutionReport.current()?.recordException()
+                    Log.error("黄金票🎫[提取结果查询失败] 保留原单，不重复提交")
+                    return
+                }
+                val result = resultJson.getJSONObject("result")
+                val record = result.getJSONObject("recordInfo")
+                when (val state = record.optString("recordState")) {
+                    "ACCEPTED" -> {
+                        TaskExecutionReport.current()?.ensureCurrent(owner)
+                        AccountSessionCoordinator.withCurrentSession(identity) {
+                            setFlagToday(StatusFlags.FLAG_ANTMEMBER_GOLD_TICKET_CONSUME_DONE, expectedUserId = owner)
+                            store.remove(pendingKey)
+                        }
+                        Log.member("黄金票🎫[提取成功] ${record.optString("recordStateDesc")}")
+                        return
+                    }
+                    "ACCEPTING" -> {
+                        if (attempt == 0 && result.optBoolean("shouldRetry")) return@repeat
+                        Log.member("黄金票🎫[提取处理中] 保留原单，后续只查询结果")
+                        return
+                    }
+                    else -> {
+                        TaskExecutionReport.current()?.recordException()
+                        Log.error("黄金票🎫[提取未确认] 状态=$state，${record.optString("recordStateDesc")}，保留原单")
+                        return
+                    }
+                }
             }
         } catch (e: Exception) {
             if (e is CancellationException || e is InterruptedException) {
@@ -5789,7 +5821,6 @@ class AntMember : ModelTask() {
                         TaskBlacklist.addToBlacklist("AntMember", pendingKey, "黄金票提取")
                     }
                 }
-                if (consumeDone) setFlagToday(StatusFlags.FLAG_ANTMEMBER_GOLD_TICKET_CONSUME_DONE)
             }
         }
     }
@@ -6052,19 +6083,18 @@ class AntMember : ModelTask() {
 
     private suspend fun enableGameCenter() {
         try {
-            if (hasFlagToday(StatusFlags.FLAG_ANTMEMBER_GAME_CENTER_DONE)) {
-                Log.member("游戏中心🎮[今日已处理，跳过]")
-                return
-            }
+            // 旧平台和赚现金共享的完成标记不代表余额、乐豆或新上架的任务不再变化。
+            val handledToday = hasFlagToday(StatusFlags.FLAG_ANTMEMBER_GAME_CENTER_DONE)
 
             var signInResult = DailyTaskProcessResult.UNKNOWN_FAILURE
             var platformTaskResult = DailyTaskProcessResult.UNKNOWN_FAILURE
             var pointBallResult = DailyTaskProcessResult.UNKNOWN_FAILURE
             var p2eCashExchangeResult = DailyTaskProcessResult.UNKNOWN_FAILURE
 
-            // 旧平台的空响应只停止对应入口，赚现金等独立任务仍继续。
-            val platformSignKey = "gameCenter:platform:sign"
-            if (!TaskBlacklist.isTaskInBlacklist(memberTaskBlacklistModule, platformSignKey)) try {
+            // 已确认的签到不用重做；缺失模块不代表签到失败或达到日限。
+            if (handledToday) {
+                signInResult = DailyTaskProcessResult.HANDLED
+            } else try {
                 val resp = AntMemberRpcCall.querySignInBall()
                 val root = JSONObject(resp)
                 if (!ResChecker.checkRes(TAG, root)) {
@@ -6076,13 +6106,11 @@ class AntMember : ModelTask() {
                     if (data == null || data.length() == 0) {
                         Log.error(TAG, "游戏中心🎮[平台签到未返回状态]")
                         TaskExecutionReport.current()?.recordException()
-                        TaskBlacklist.addToBlacklist(memberTaskBlacklistModule, platformSignKey, "平台签到")
                     } else {
                         val signModule = data.optJSONObject("signInBallModule")
                         if (signModule == null || signModule.isNull("signInStatus")) {
                             Log.error(TAG, "游戏中心🎮[平台签到状态未知]")
                             TaskExecutionReport.current()?.recordException()
-                            TaskBlacklist.addToBlacklist(memberTaskBlacklistModule, platformSignKey, "平台签到")
                         } else if (signModule.optBoolean("signInStatus", false)) {
                             Log.member("游戏中心🎮[今日已签到]")
                             signInResult = DailyTaskProcessResult.HANDLED
@@ -6193,6 +6221,8 @@ class AntMember : ModelTask() {
             }
 
             val p2eHandled = memberFloatingBallQueue.submit { runGameCenterP2e() }
+            // 当日已处理的固定档不重复提交；动态任务、乐豆和游戏奖励仍按各自列表刷新。
+            if (handledToday || ApplicationHookConstants.isOffline()) return
 
             // 7. 仅在服务端返回当前选中的固定10元档时自动提现。
             try {
@@ -6215,32 +6245,15 @@ class AntMember : ModelTask() {
         }
     }
 
-    internal fun runGameCenterP2e(source: String? = null): Boolean {
+    internal fun runGameCenterP2e(source: String? = null, zhimaAppId: String? = null): Boolean {
         if (!isGameCenterEnabled() || ApplicationHookConstants.isOffline()) return false
         val uid = UserMap.currentUid ?: return false
         val homeSource = source ?: AntMemberRpcCall.GAME_CENTER_SOURCE
-        val label = "赚现金"
+        val label = if (zhimaAppId == null) "赚现金" else "芝麻炼金"
         var p2eTaskResult = DailyTaskProcessResult.UNKNOWN_FAILURE
         var p2eSignInResult = DailyTaskProcessResult.UNKNOWN_FAILURE
         var p2eDrawGoldResult = DailyTaskProcessResult.UNKNOWN_FAILURE
-        val adapter = GameCenterP2eTaskFlowAdapter(source)
-        if (source != null) {
-            // 跳转渠道不能证明活动归属，共用首页只用于区分各项原始状态。
-            val response = adapter.query()
-            if (uid != UserMap.currentUid || ApplicationHookConstants.isOffline()) return false
-            if (!adapter.isQuerySuccess(response)) {
-                Log.error(TAG, "芝麻炼金游戏中心[入口查询失败]")
-                TaskExecutionReport.current()?.recordException()
-                return false
-            }
-            val data = adapter.lastHome?.optJSONObject("data")
-            val sign = findGameCenterP2eTodaySignRecord(data?.optJSONObject("signUpModuleVO"))
-            val draw = data?.optJSONObject("drawGoldCoinModuleVO")
-            val phases = adapter.extractItems(response).groupingBy(adapter::mapPhase).eachCount()
-            Log.member("芝麻炼金🎮[活动归属未确认] 共用首页签到=${sign?.optString("signUpStatus") ?: "未知"} " +
-                "抽金币=${draw?.optString("status") ?: "未知"} 任务=$phases，不计入炼金奖励")
-            return false
-        }
+        val adapter = GameCenterP2eTaskFlowAdapter(source, zhimaAppId)
         try {
             p2eTaskResult = runGameCenterP2eTaskFlow(adapter)
         } catch (th: Throwable) {
@@ -6252,26 +6265,25 @@ class AntMember : ModelTask() {
         if (uid != UserMap.currentUid || ApplicationHookConstants.isOffline()) return false
         var acceptedSignDate: String? = null
         var acceptedSequence: String? = null
-        var signedHome: JSONObject? = null
+        val initialHome = adapter.lastHome ?: return false
         var coinsBeforeSign: Long? = null
         try {
-            val home = adapter.lastHome ?: JSONObject(AntMemberRpcCall.queryGameCenterP2eHomePage(homeSource))
-            if (!ResChecker.checkRes(TAG, home)) {
-                p2eSignInResult = logGameCenterP2eFailure("${label}签到查询", home, home.toString())
-            } else {
-                val data = home.optJSONObject("data")
-                val today = findGameCenterP2eTodaySignRecord(data?.optJSONObject("signUpModuleVO"))
-                if (today?.optString("signUpStatus").equals("SIGNED", ignoreCase = true)) {
-                    signedHome = home
-                    Log.member("游戏中心🎮[${label}首页签到记录:SIGNED]")
-                    p2eSignInResult = DailyTaskProcessResult.HANDLED
-                } else if (uid == UserMap.currentUid && !ApplicationHookConstants.isOffline()) {
-                    coinsBeforeSign = data?.optJSONObject("assetModuleVO")?.optLong("goldCoinAmount", -1L)
-                        ?.takeIf { it >= 0L }
-                    p2eSignInResult = doGameCenterP2eSignIn(data, homeSource, label) {
-                        acceptedSignDate = it
-                        acceptedSequence = data?.optJSONObject("signUpModuleVO")?.optString("signSequenceId")
-                    }
+            val data = initialHome.optJSONObject("data")
+            val today = findGameCenterP2eTodaySignRecord(data?.optJSONObject("signUpModuleVO"))
+            if (today?.optString("signUpStatus").equals("SIGNED", ignoreCase = true)) {
+                Log.member("游戏中心🎮[${label}首页签到记录:SIGNED]")
+                p2eSignInResult = DailyTaskProcessResult.HANDLED
+            } else if (data?.optBoolean("hitRiskControl") == true || data?.optBoolean("hitFourControlLimit") == true) {
+                Log.member("游戏中心🎮[${label}签到业务受限，本轮不提交]")
+                p2eSignInResult = DailyTaskProcessResult.PENDING
+            } else if (today == null || today.optString("signUpStatus").isBlank()) {
+                Log.error(TAG, "游戏中心🎮[${label}未返回当日签到状态]")
+            } else if (uid == UserMap.currentUid && !ApplicationHookConstants.isOffline()) {
+                coinsBeforeSign = data?.optJSONObject("assetModuleVO")?.optLong("goldCoinAmount", -1L)
+                    ?.takeIf { it >= 0L }
+                p2eSignInResult = doGameCenterP2eSignIn(data, homeSource, label, zhimaAppId) {
+                    acceptedSignDate = it
+                    acceptedSequence = data?.optJSONObject("signUpModuleVO")?.optString("signSequenceId")
                 }
             }
         } catch (th: Throwable) {
@@ -6281,9 +6293,11 @@ class AntMember : ModelTask() {
 
         if (uid != UserMap.currentUid || ApplicationHookConstants.isOffline()) return false
         try {
-            val home = signedHome ?: JSONObject(AntMemberRpcCall.queryGameCenterP2eHomePage(homeSource))
+            val home = if (acceptedSignDate == null) initialHome else {
+                JSONObject(AntMemberRpcCall.queryGameCenterP2eHomePage(homeSource, zhimaAppId))
+            }
             if (uid != UserMap.currentUid || ApplicationHookConstants.isOffline()) return false
-            if (!ResChecker.checkRes(TAG, home)) {
+            if (!ResChecker.checkRes(TAG, home) || home.optJSONObject("data")?.opt("success") == false) {
                 p2eDrawGoldResult = logGameCenterP2eFailure("${label}抽金币查询", home, home.toString())
             } else {
                 val data = home.optJSONObject("data")
@@ -6304,7 +6318,7 @@ class AntMember : ModelTask() {
                         Log.member("游戏中心🎮[${label} 首页未确认今日签到]")
                     }
                 }
-                p2eDrawGoldResult = doGameCenterP2eDrawGold(data, homeSource, label)
+                p2eDrawGoldResult = doGameCenterP2eDrawGold(data, homeSource, label, zhimaAppId)
             }
         } catch (th: Throwable) {
             if (th is CancellationException || th is InterruptedException) throw th
@@ -6333,9 +6347,6 @@ class AntMember : ModelTask() {
 
     private fun runGameCenterPlatformTaskFlow(): DailyTaskProcessResult {
         val adapter = GameCenterPlatformTaskFlowAdapter()
-        if (TaskBlacklist.isTaskInBlacklist(memberTaskBlacklistModule, adapter.flowName)) {
-            return DailyTaskProcessResult.UNKNOWN_FAILURE
-        }
         val runResult = TaskFlowEngine(adapter, roundSleepMs = 425L).run()
         if (!adapter.queryFailed && adapter.taskCount == 0) {
             Log.member("游戏中心🎮[暂无平台任务模块]")
@@ -6393,7 +6404,6 @@ class AntMember : ModelTask() {
             if (platformTasks == null) {
                 queryFailed = true
                 logError("游戏中心🎮[平台请求成功，但缺少${if (data == null) "data" else "任务列表"}]")
-                TaskBlacklist.addToBlacklist(moduleName, flowName, flowName)
                 return emptyList()
             }
             taskCount = max(taskCount, platformTasks.size)
@@ -6679,10 +6689,13 @@ class AntMember : ModelTask() {
 
     internal fun isGameCenterEnabled(): Boolean = isEnable() && enableGameCenter?.value == true
 
-    private inner class GameCenterP2eTaskFlowAdapter(private val source: String?) : TaskFlowAdapter {
+    private inner class GameCenterP2eTaskFlowAdapter(
+        private val source: String?,
+        private val zhimaAppId: String?,
+    ) : TaskFlowAdapter {
         override val moduleName: String = memberTaskBlacklistModule
         override val flowName: String = if (source == null) "游戏中心🎮赚现金任务" else "芝麻炼金🎮游戏任务"
-        override val stateScope: String = if (source == null) flowName else "$flowName:$source"
+        override val stateScope: String = if (source == null) flowName else "$flowName:$zhimaAppId:$source"
 
         var queryFailed: Boolean = false
             private set
@@ -6708,9 +6721,7 @@ class AntMember : ModelTask() {
                 source ?: AntMemberRpcCall.GAME_CENTER_SOURCE,
                 queryHomePage = true,
             )
-            lastHome = homeSnapshot.responseObject.takeIf {
-                homeSnapshot.success && (source != null || it.optJSONObject("data")?.optJSONObject("signUpModuleVO") != null)
-            }
+            lastHome = homeSnapshot.responseObject.takeIf { homeSnapshot.success }
             val taskSnapshot = queryGameCenterP2eSnapshot(source ?: AntMemberRpcCall.GAME_CENTER_P2E_SOURCE)
             val bonusSnapshot = queryGameCenterP2eSnapshot(source ?: AntMemberRpcCall.GAME_CENTER_SOURCE, queryBonus = true)
             val anySuccess = homeSnapshot.success || taskSnapshot.success || bonusSnapshot.success
@@ -6800,10 +6811,14 @@ class AntMember : ModelTask() {
                 return if (status in setOf("RECEIVED", "DONE", "SUCCESS")) TaskFlowPhase.TERMINAL else TaskFlowPhase.BUSINESS_ACTION
             }
             if (status in setOf("RECEIVED", "DONE", "SUCCESS")) return TaskFlowPhase.TERMINAL
+            val pending = status in setOf("UN_SIGNUP", "NONE_SIGNUP", "SIGNUP_COMPLETED", "SIGNUP_COMPLETE",
+                "NOT_DONE", "IN_COMPLETE", "PROCESSING")
+            if (!pending) return TaskFlowPhase.UNKNOWN
+            // 独立入口可执行本活动自身的游戏浏览合同；其余游戏转化仍由原游戏业务推进。
             if (!isGameCenterP2eCompletableTask(item)) {
-                if (source != null && (item.type == "GAME_TRAN_TASK" || item.actionType == "LIGHT_AD_TASK")) {
-                    return TaskFlowPhase.BUSINESS_ACTION
-                }
+                if (item.type == "GAME_TRAN_TASK" &&
+                    GameCenterPlayRpcCall.resolveTaskAction(item.raw).action == GameCenterPlayRpcCall.TaskAction.OWNER_BUSINESS
+                ) return TaskFlowPhase.BUSINESS_ACTION
                 return TaskFlowPhase.UNSUPPORTED
             }
             return when (status) {
@@ -6834,6 +6849,7 @@ class AntMember : ModelTask() {
             if (raw.optString("bonusTaskType").isNotBlank()) {
                 if (phase != TaskFlowPhase.REWARD_READY) return phase != TaskFlowPhase.TERMINAL
                 if (raw.optString("outBizNo").isBlank() || raw.optString("sign").isBlank()) {
+                    hasBlockingFailure = true
                     logSkipOnce(item, "加码奖励缺少领取参数")
                     return true
                 }
@@ -6848,6 +6864,7 @@ class AntMember : ModelTask() {
                     phase == TaskFlowPhase.SIGNUP_COMPLETE) &&
                 raw.optString("taskToken").isBlank()
             ) {
+                hasBlockingFailure = true
                 logSkipOnce(item, "缺少taskToken，跳过")
                 return true
             }
@@ -6889,7 +6906,7 @@ class AntMember : ModelTask() {
                     rpc = "AntMemberRpcCall.gameCenterP2ePlatformTaskSignUp"
                 )
             }
-            Log.member("游戏中心🎮赚现金任务[${item.title}]#报名完成")
+            Log.member("$flowName[${item.title}]#报名完成")
             return TaskFlowActionResult.success(
                 refreshAfterAction = true,
                 progressChanged = false,
@@ -6905,7 +6922,7 @@ class AntMember : ModelTask() {
         override fun receive(item: TaskFlowItem): TaskFlowActionResult {
             val raw = item.raw ?: JSONObject()
             if (raw.optString("bonusTaskType").isNotBlank()) {
-                val response = JSONObject(AntMemberRpcCall.receiveGameCenterBonusPrize(raw))
+                val response = JSONObject(AntMemberRpcCall.receiveGameCenterBonusPrize(raw, zhimaAppId))
                 if (!ResChecker.checkRes(TAG, response)) {
                     return gameCenterTaskFailureResult(
                         item, response, response.toString(),
@@ -6913,7 +6930,7 @@ class AntMember : ModelTask() {
                     )
                 }
                 val data = response.optJSONObject("data")
-                if (data?.optBoolean("receiveSuccess") != true) {
+                if (data?.optBoolean("receiveSuccess") != true || data.opt("success") == false) {
                     return TaskFlowActionResult.failure(
                         TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
                         message = "加码红包未确认领取成功",
@@ -6926,7 +6943,7 @@ class AntMember : ModelTask() {
             }
             if (raw.optString("taskMileStoneId").isNotBlank()) {
                 val response = JSONObject(AntMemberRpcCall.receiveGameCenterMilestone(
-                    raw, extractGameCenterP2eSource(raw), extractGameCenterP2eOriChInfo(raw),
+                    raw, extractGameCenterP2eSource(raw), extractGameCenterP2eOriChInfo(raw), zhimaAppId,
                 ))
                 if (!ResChecker.checkRes(TAG, response)) {
                     return gameCenterTaskFailureResult(
@@ -6945,7 +6962,8 @@ class AntMember : ModelTask() {
                 raw,
                 extractGameCenterP2eActionChannel(raw),
                 extractGameCenterP2eSource(raw),
-                extractGameCenterP2eOriChInfo(raw)
+                extractGameCenterP2eOriChInfo(raw),
+                zhimaAppId,
             )
             val responseObject = JSONObject(response)
             if (!ResChecker.checkRes(TAG, responseObject)) {
@@ -6958,13 +6976,13 @@ class AntMember : ModelTask() {
             }
             val data = responseObject.optJSONObject("data")
             val received = data?.optBoolean("receiveSuccess", false) == true
-            if (data?.has("receiveSuccess") == true && !received) {
+            if (data?.opt("success") == false || data?.has("receiveSuccess") == true && !received) {
                 return gameCenterTaskFailureResult(
                     item = item,
                     responseObject = responseObject,
                     rawResponse = response,
                     rpc = "AntMemberRpcCall.gameCenterP2eTaskReceive",
-                ).copy(message = "领取失败：receiveSuccess=false")
+                ).copy(message = "游戏任务领取失败：${buildGameCenterRpcMessage(responseObject)}")
             }
             val amount = data?.opt("coinAmount")?.takeUnless { it == JSONObject.NULL }?.toString().orEmpty()
             Log.member("$flowName[${item.title}]#" +
@@ -7075,6 +7093,8 @@ class AntMember : ModelTask() {
             val pageSource = extractGameCenterP2eSource(raw)
             val descriptor = GameCenterPlayRpcCall.describeTask(raw)
             var contract = GameCenterPlayRpcCall.P2eFloatingBallContract(
+                activityAppId = zhimaAppId.orEmpty(),
+                p2eVersion = if (zhimaAppId != null) "ZHIMA" else "",
                 sceneId = "", taskId = item.id, moduleId = "", guideType = "",
                 gameAppId = raw.optString("appId"), gameId = raw.optString("gameId"), source = pageSource,
                 gameModuleId = raw.optString("gameModuleId"), trafficDriverId = raw.optString("trafficDriverId"),
@@ -7158,7 +7178,8 @@ class AntMember : ModelTask() {
                         actionType = actionType,
                         blacklistKeys = listOf(taskId, taskType).filter { it.isNotBlank() },
                         raw = task,
-                        progress = "goldCoinAmount=${task.optInt("goldCoinAmount", 0)}"
+                        current = task.optInt("currentProgress", -1).takeIf { it >= 0 },
+                        limit = task.optInt("targetProgress", -1).takeIf { it > 0 },
                     )
                 )
             }
@@ -7171,9 +7192,9 @@ class AntMember : ModelTask() {
         ): GameCenterP2eQuerySnapshot {
             return try {
                 val raw = when {
-                    queryBonus -> AntMemberRpcCall.queryGameCenterBonusTasks(source)
-                    queryHomePage -> AntMemberRpcCall.queryGameCenterP2eHomePage(source)
-                    else -> AntMemberRpcCall.queryGameCenterP2eTaskList(source, sessionId)
+                    queryBonus -> AntMemberRpcCall.queryGameCenterBonusTasks(source, zhimaAppId)
+                    queryHomePage -> AntMemberRpcCall.queryGameCenterP2eHomePage(source, zhimaAppId)
+                    else -> AntMemberRpcCall.queryGameCenterP2eTaskList(source, sessionId, zhimaAppId)
                 }
                 val response = JSONObject(raw)
                 val data = response.optJSONObject("data")
@@ -7301,6 +7322,14 @@ class AntMember : ModelTask() {
         }
 
         private fun shouldReplaceGameCenterP2eTask(currentTask: JSONObject, candidateTask: JSONObject): Boolean {
+            val terminal = setOf("RECEIVED", "DONE", "SUCCESS")
+            val currentDone = currentTask.optString("taskStatus").uppercase(Locale.ROOT) in terminal
+            val candidateDone = candidateTask.optString("taskStatus").uppercase(Locale.ROOT) in terminal
+            if (candidateDone != currentDone) return candidateDone
+            // 同一任务的曝光数据可能更详细，但不能覆盖任务页已经可领取的状态。
+            val candidateReady = isGameCenterP2eRewardTask(candidateTask) && candidateTask.optString("taskToken").isNotBlank()
+            val currentReady = isGameCenterP2eRewardTask(currentTask) && currentTask.optString("taskToken").isNotBlank()
+            if (candidateReady != currentReady) return candidateReady
             val candidateCompleteness = scoreGameCenterP2eTaskCompleteness(candidateTask)
             val currentCompleteness = scoreGameCenterP2eTaskCompleteness(currentTask)
             if (candidateCompleteness != currentCompleteness) {
@@ -7468,6 +7497,7 @@ class AntMember : ModelTask() {
         data: JSONObject?,
         source: String,
         label: String,
+        zhimaAppId: String?,
         onAccepted: (String) -> Unit,
     ): DailyTaskProcessResult {
         val signUpModule = data?.optJSONObject("signUpModuleVO")
@@ -7482,9 +7512,9 @@ class AntMember : ModelTask() {
         }
 
         val date = signUpModule.optString("date")
-        val index = signUpModule.optInt("index", 0)
+        val index = signUpModule.optInt("index", -1)
         val signSequenceId = signUpModule.optString("signSequenceId")
-        if (date.isBlank() || signSequenceId.isBlank()) {
+        if (date.isBlank() || signSequenceId.isBlank() || index < 0) {
             Log.error(
                 "$TAG.enableGameCenter.p2eSignIn",
                 "游戏中心🎮[${label}签到配置缺失] date=$date index=$index"
@@ -7496,10 +7526,11 @@ class AntMember : ModelTask() {
             date,
             index,
             signSequenceId,
-            source
+            source,
+            zhimaAppId,
         )
         val signObject = JSONObject(signResp)
-        if (!ResChecker.checkRes(TAG, signObject)) {
+        if (!ResChecker.checkRes(TAG, signObject) || signObject.optJSONObject("data")?.opt("success") == false) {
             return logGameCenterP2eFailure("${label}签到", signObject, signResp)
         }
 
@@ -7521,7 +7552,7 @@ class AntMember : ModelTask() {
         return DailyTaskProcessResult.UNKNOWN_FAILURE
     }
 
-    private fun doGameCenterP2eDrawGold(data: JSONObject?, source: String, label: String): DailyTaskProcessResult {
+    private fun doGameCenterP2eDrawGold(data: JSONObject?, source: String, label: String, zhimaAppId: String?): DailyTaskProcessResult {
         if (data == null) {
             Log.member("游戏中心🎮[${label} 抽金币首页数据缺失]")
             return DailyTaskProcessResult.UNKNOWN_FAILURE
@@ -7551,15 +7582,15 @@ class AntMember : ModelTask() {
             }
         }
 
-        val drawResponse = AntMemberRpcCall.drawGameCenterP2eGold()
+        val drawResponse = AntMemberRpcCall.drawGameCenterP2eGold(zhimaAppId)
         val drawResult = JSONObject(drawResponse)
-        if (!ResChecker.checkRes(TAG, drawResult)) {
+        if (!ResChecker.checkRes(TAG, drawResult) || drawResult.optJSONObject("data")?.opt("success") == false) {
             return logGameCenterP2eFailure("${label}抽金币", drawResult, drawResponse)
         }
 
-        val refreshedResponse = AntMemberRpcCall.queryGameCenterP2eHomePage(source)
+        val refreshedResponse = AntMemberRpcCall.queryGameCenterP2eHomePage(source, zhimaAppId)
         val refreshedHome = JSONObject(refreshedResponse)
-        if (!ResChecker.checkRes(TAG, refreshedHome)) {
+        if (!ResChecker.checkRes(TAG, refreshedHome) || refreshedHome.optJSONObject("data")?.opt("success") == false) {
             return logGameCenterP2eFailure("${label}抽金币回查", refreshedHome, refreshedResponse)
         }
         val refreshedStatus = refreshedHome.optJSONObject("data")
@@ -7590,46 +7621,46 @@ class AntMember : ModelTask() {
     private fun doGameCenterP2eCashExchange(): DailyTaskProcessResult {
         val homeResponse = AntMemberRpcCall.queryGameCenterP2eHomePage(AntMemberRpcCall.GAME_CENTER_SOURCE)
         val home = JSONObject(homeResponse)
-        if (!ResChecker.checkRes(TAG, home)) {
+        if (!ResChecker.checkRes(TAG, home) || home.optJSONObject("data")?.opt("success") == false) {
             return logGameCenterP2eFailure("赚现金提现前状态查询", home, homeResponse)
         }
-        val homeData = home.optJSONObject("data") ?: return DailyTaskProcessResult.HANDLED
+        val homeData = home.optJSONObject("data") ?: return DailyTaskProcessResult.UNKNOWN_FAILURE
         if (homeData.optBoolean("hitRiskControl", false) || homeData.optBoolean("hitFourControlLimit", false)) {
             Log.member("游戏中心🎮[赚现金提现]#服务端业务受限，本轮不提交")
-            return DailyTaskProcessResult.HANDLED
+            return DailyTaskProcessResult.PENDING
         }
 
         val prizePageResponse = AntMemberRpcCall.queryGameCenterP2eGoldExchangePrizePage()
         val prizePage = JSONObject(prizePageResponse)
-        if (!ResChecker.checkRes(TAG, prizePage)) {
+        if (!ResChecker.checkRes(TAG, prizePage) || prizePage.optJSONObject("data")?.opt("success") == false) {
             return logGameCenterP2eFailure("赚现金提现档位查询", prizePage, prizePageResponse)
         }
         val prizePageData = prizePage.optJSONObject("data") ?: run {
             Log.member("游戏中心🎮[赚现金提现]#服务端未返回现金档位")
-            return DailyTaskProcessResult.HANDLED
+            return DailyTaskProcessResult.UNKNOWN_FAILURE
         }
         val cashModule = prizePageData.optJSONObject("cashExchangeModule") ?: run {
             Log.member("游戏中心🎮[赚现金提现]#当前无现金兑换模块")
-            return DailyTaskProcessResult.HANDLED
+            return DailyTaskProcessResult.PENDING
         }
         val targetPrize = findSelectedFixedTenYuanPrize(cashModule.optJSONArray("prizes")) ?: run {
             Log.member("游戏中心🎮[赚现金提现]#当前无服务端选中的固定10元档")
-            return DailyTaskProcessResult.HANDLED
+            return DailyTaskProcessResult.PENDING
         }
         if (targetPrize.optString("prizeStatus") != "CAN_EXG") {
             Log.member("游戏中心🎮[赚现金提现]#固定10元档当前状态=${targetPrize.optString("prizeStatus").ifBlank { "UNKNOWN" }}")
-            return DailyTaskProcessResult.HANDLED
+            return DailyTaskProcessResult.PENDING
         }
 
         val goldBalance = prizePageData.optJSONObject("assetModuleVO")?.optString("goldAmount")?.toLongOrNull()
         val consumeGold = targetPrize.optJSONObject("confirmPopup")?.optString("consumeGold")?.toLongOrNull()
-        if (goldBalance == null || consumeGold == null) {
+        if (goldBalance == null || consumeGold == null || consumeGold <= 0L) {
             Log.error("$TAG.enableGameCenter.p2eCashExchange", "游戏中心🎮[赚现金提现]#服务端余额或门槛字段缺失")
             return DailyTaskProcessResult.UNKNOWN_FAILURE
         }
         if (goldBalance < consumeGold) {
             Log.member("游戏中心🎮[赚现金提现]#金币未达门槛[当前=$goldBalance,需要=$consumeGold]")
-            return DailyTaskProcessResult.HANDLED
+            return DailyTaskProcessResult.PENDING
         }
         if (!hasGoldExchangeSubmitContract(targetPrize)) {
             Log.error("$TAG.enableGameCenter.p2eCashExchange", "游戏中心🎮[赚现金提现]#服务端缺少动态提交参数")
@@ -7654,7 +7685,7 @@ class AntMember : ModelTask() {
 
         val refreshedResponse = AntMemberRpcCall.queryGameCenterP2eGoldExchangePrizePage()
         val refreshedPage = JSONObject(refreshedResponse)
-        if (!ResChecker.checkRes(TAG, refreshedPage)) {
+        if (!ResChecker.checkRes(TAG, refreshedPage) || refreshedPage.optJSONObject("data")?.opt("success") == false) {
             Log.error("$TAG.enableGameCenter.p2eCashExchange", "游戏中心🎮[赚现金提现]#提交成功但回查失败")
             return DailyTaskProcessResult.UNKNOWN_FAILURE
         }
@@ -7698,12 +7729,15 @@ class AntMember : ModelTask() {
             (0 until (refreshedPrizes?.length() ?: 0))
                 .mapNotNull { refreshedPrizes?.optJSONObject(it) }
                 .firstOrNull { it.optString("prizeConfigId") == targetPrizeConfigId }
-        if (refreshedPrize == null || refreshedPrize.optString("prizeStatus") != "CAN_EXG") {
+        val refreshedStatus = refreshedPrize?.opt("prizeStatus") as? String
+        if (!refreshedStatus.isNullOrBlank() && refreshedStatus != "CAN_EXG") {
             return true
         }
         val previousBalance = previousPageData.optJSONObject("assetModuleVO")?.optString("goldAmount")?.toLongOrNull()
         val refreshedBalance = refreshedPageData.optJSONObject("assetModuleVO")?.optString("goldAmount")?.toLongOrNull()
-        return previousBalance != null && refreshedBalance != null && refreshedBalance < previousBalance
+        val cost = targetPrize.optJSONObject("confirmPopup")?.optString("consumeGold")?.toLongOrNull()
+        return previousBalance != null && refreshedBalance != null && cost != null && cost > 0L &&
+            previousBalance - refreshedBalance == cost
     }
 
     private fun findGameCenterP2eTodaySignRecord(signUpModule: JSONObject?): JSONObject? {
@@ -7733,7 +7767,7 @@ class AntMember : ModelTask() {
         return when {
             isGameCenterBusinessLimited(response, reason) -> {
                 Log.member("游戏中心🎮[$scene]#业务受限，本轮跳过:$message")
-                DailyTaskProcessResult.HANDLED
+                DailyTaskProcessResult.PENDING
             }
 
             isGameCenterDuplicateOrAlreadyDone(reason) -> {
