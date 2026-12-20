@@ -107,6 +107,7 @@ private data class BlockWorldChapter(
 private data class BlockWorldSnapshot(
     val canvas: BlockWorldCanvas,
     val chapters: List<BlockWorldChapter>,
+    val blockListsComplete: Boolean,
     val pendingBlocks: List<BlockWorldBlock>,
     val placedBlocks: List<BlockWorldBlock>,
     val warehouseBlocks: List<BlockWorldBlock>?,
@@ -131,6 +132,9 @@ private data class BlockWorldPosition(
 private data class BlockWorldActionResult(
     val performed: Boolean,
     val responseConfirmedProgress: Boolean = false,
+    val syncedBlocks: List<BlockWorldBlock>? = null,
+    val mergedPair: Pair<BlockWorldBlock, BlockWorldBlock>? = null,
+    val reclaimedBlock: BlockWorldBlock? = null,
 )
 
 private class BillBlockWorldWorkflow {
@@ -144,19 +148,30 @@ private class BillBlockWorldWorkflow {
             var canvasSyncOnly = false
             val pendingDailyProductAmt = snapshot.dailyProductAmt
             val chapter = snapshot.currentChapter()
+            // 已有贴纸可能跨过画布边缘。保留其占位，新位置仍由 findFreePosition 限定。
+            val readableLayout = snapshot.blockListsComplete && snapshot.placedBlocks.all {
+                isValidBlock(it) && it.posX != null && it.posY != null &&
+                    it.width <= snapshot.canvas.width && it.length <= snapshot.canvas.length &&
+                    it.posX in 0 until snapshot.canvas.width && it.posY in 0 until snapshot.canvas.length
+            } && snapshot.placedBlocks.distinctBy { it.recordId }.size == snapshot.placedBlocks.size
             val (actionName, action) =
                 when {
                     pendingDailyProductAmt != null && pendingDailyProductAmt > 0 -> {
                         "领取每日贴贴币" to collectDailyProductCoin()
                     }
 
-                    createdBlockIds.any { it !in syncedCreatedBlockIds } -> {
+                    readableLayout && createdBlockIds.any { it !in syncedCreatedBlockIds } -> {
                         canvasSyncOnly = true
                         "同步完整画布" to performCanvasSync(snapshot)
                     }
 
                     chapter != null && isCompleted(chapter) && !isRewarded(chapter) -> {
                         "推进章节" to BlockWorldActionResult(performed = advanceChapter(chapter.id))
+                    }
+
+                    !readableLayout -> {
+                        Log.error("AntMemberBillBlockWorld", "贴纸列表不完整或已有贴纸标识、尺寸、位置异常，保留当前画布")
+                        return
                     }
 
                     snapshot.pendingBlocks.isNotEmpty() ||
@@ -187,10 +202,56 @@ private class BillBlockWorldWorkflow {
                         return
                     }
                 }
-            val refreshed = queryHome() ?: return
             if (!action.performed) return
+            val refreshed = queryHome() ?: return
+            if (refreshed.canvas.seasonId != snapshot.canvas.seasonId) return
+            action.syncedBlocks?.let { submitted ->
+                val placed = refreshed.placedBlocks.associateBy { it.recordId }
+                if (!refreshed.blockListsComplete || refreshed.placedBlocks.size != submitted.size ||
+                    submitted.any { before ->
+                        val after = placed[before.recordId]
+                        after == null || after.posX != before.posX || after.posY != before.posY
+                    }
+                ) {
+                    Log.error("AntMemberBillBlockWorld", "同步后贴纸或位置与提交的完整画布不一致，保留服务端画布")
+                    return
+                }
+                syncedCreatedBlockIds.addAll(createdBlockIds)
+            }
+            action.reclaimedBlock?.let { block ->
+                if (!refreshed.blockListsComplete || refreshed.placedBlocks.any {
+                        it.recordId.isBlank() || it.recordId == block.recordId
+                    }
+                ) {
+                    Log.error("AntMemberBillBlockWorld", "回收后未确认目标贴纸移出画布，停止腾位#${block.recordId}")
+                    return
+                }
+                createdBlockIds.remove(block.recordId)
+                syncedCreatedBlockIds.remove(block.recordId)
+                reclaimedBlockIds.add(block.recordId)
+                Log.member("账单拼贴世界🧩已移出画布#${block.configId}")
+            }
+            action.mergedPair?.let { (main, consumed) ->
+                val upgraded = refreshed.placedBlocks.singleOrNull { it.recordId == main.recordId }
+                if (!refreshed.blockListsComplete || upgraded == null || upgraded.level <= main.level ||
+                    refreshed.placedBlocks.any { it.recordId == consumed.recordId }
+                ) {
+                    Log.error("AntMemberBillBlockWorld", "合成后未确认主贴纸升级和副贴纸移除，保留服务端画布")
+                    return
+                }
+                createdBlockIds.remove(consumed.recordId)
+                syncedCreatedBlockIds.remove(consumed.recordId)
+                Log.member("账单拼贴世界🧩合成贴纸#${main.configId}，等级${upgraded.level}")
+            }
+            if (actionName == "MOVE_BLOCK" && chapter != null && refreshed.currentChapter()?.let {
+                    it.id == chapter.id && !isCompleted(it) && it.currentValue <= chapter.currentValue
+                } == true
+            ) {
+                Log.member("账单拼贴世界⏭️移动后章节进度未变化，停止重复移动")
+                return
+            }
             val unconfirmedPlacedIds = createdBlockIds.filter { recordId ->
-                refreshed.placedBlocks.none { it.recordId == recordId }
+                refreshed.placedBlocks.count { it.recordId == recordId } != 1
             }
             if (unconfirmedPlacedIds.isNotEmpty()) {
                 Log.error("AntMemberBillBlockWorld", "贴纸放置响应与首页回查不一致，保留后续查询#${unconfirmedPlacedIds.joinToString()}")
@@ -205,14 +266,27 @@ private class BillBlockWorldWorkflow {
                 } == true
                 Log.member("账单拼贴世界${if (levelIncreased) "繁荣度升级确认" else "繁荣度状态回查"}#等级=${snapshot.prosperityLevel ?: "未知"}→${refreshed.prosperityLevel ?: "未知"} 进度=${snapshot.prosperityProgress ?: "未知"}→${refreshed.prosperityProgress ?: "未知"} 贴纸数=${snapshot.stickerCount ?: "未知"}→${refreshed.stickerCount ?: "未知"}")
             }
+            if (actionName == "推进章节" && chapter != null) {
+                if (refreshed.chapters.none { it.id == chapter.id && isRewarded(it) } &&
+                    (refreshed.canvas.chapterId.isBlank() || refreshed.canvas.chapterId == snapshot.canvas.chapterId)
+                ) {
+                    Log.member("账单拼贴世界⏭️回查未确认章节领奖或进入下一章，保留后续查询")
+                    return
+                }
+                Log.member("账单拼贴世界🏁章节进度已确认#${chapter.id}")
+            }
             if (actionName == "领取每日贴贴币") {
                 val pendingCleared = refreshed.dailyProductAmt == 0
                 val balanceIncreased =
                     snapshot.coinBalance?.let { before ->
                         refreshed.coinBalance?.let { after -> after > before }
                     } == true
-                if (!pendingCleared && !balanceIncreased && !action.responseConfirmedProgress) {
-                    Log.member("账单拼贴世界⏭️每日贴贴币领取后未获得可确认的数量或余额推进，停止当前链路")
+                if (!pendingCleared) {
+                    if (balanceIncreased || action.responseConfirmedProgress) {
+                        Log.member("账单拼贴世界⏭️贴贴币已有领取结果，待领状态未清零，本轮不重复领取")
+                    } else {
+                        Log.member("账单拼贴世界⏭️每日贴贴币领取后未获得可确认的数量或余额推进，停止当前链路")
+                    }
                     return
                 }
             }
@@ -257,10 +331,7 @@ private class BillBlockWorldWorkflow {
         }
         val pendingBlockItems = data.optJSONArray("pendingBlocks")
         val placedBlockItems = data.optJSONArray("placedBlocks")
-        if (pendingBlockItems == null || placedBlockItems == null) {
-            Log.error("AntMemberBillBlockWorld", "首页缺少pendingBlocks或placedBlocks，不将未知画布视为空画布")
-            return null
-        }
+
         val blockDetails = data.optJSONObject("normalBlockRes")?.optJSONArray("blockDetailList")
         val maxLevels = buildMap<String, Int> {
             for (index in 0 until (blockDetails?.length() ?: 0)) {
@@ -273,16 +344,9 @@ private class BillBlockWorldWorkflow {
         }
         val pendingBlocks = parseBlocks(pendingBlockItems, includePosition = false, maxLevels = maxLevels)
         val placedBlocks = parseBlocks(placedBlockItems, includePosition = true, maxLevels = maxLevels)
-        if (pendingBlocks.size != pendingBlockItems.length() || placedBlocks.size != placedBlockItems.length() ||
-            placedBlocks.any {
-                !isValidBlock(it) || it.posX == null || it.posY == null ||
-                    it.posX < 0 || it.posY < 0 ||
-                    it.posX + it.width > canvas.width || it.posY + it.length > canvas.length
-            }
-        ) {
-            Log.error("AntMemberBillBlockWorld", "首页贴纸标识、尺寸或位置不完整，保留当前画布")
-            return null
-        }
+        // 记录列表是否完整，不让单张异常贴纸阻断贴贴币和已完成章节的领取。
+        val blockListsComplete = pendingBlocks.size == pendingBlockItems?.length() &&
+            placedBlocks.size == placedBlockItems?.length()
         val dailyProductAmt = optionalInt(data, "dailyProductAmt")
         val coinBalance = optionalInt(data, "coinBalance")
         if (dailyProductAmt == null) {
@@ -291,8 +355,11 @@ private class BillBlockWorldWorkflow {
         if (dailyProductAmt != null && dailyProductAmt > 0 && coinBalance == null) {
             Log.member("账单拼贴世界⏭️首页缺少coinBalance，将仅依据待领数量或动作响应确认领取结果")
         }
-        val warehouse = callAction("查询贴纸仓库") {
-            AntMemberRpcCall.queryBillBlockWorldWarehouse(canvas.seasonId)
+        // 先领取待领贴贴币，随后用最新首页规划布局，不重复读取本次用不到的仓库。
+        val warehouse = if ((dailyProductAmt ?: 0) > 0 || !blockListsComplete) null else {
+            callAction("查询贴纸仓库") {
+                AntMemberRpcCall.queryBillBlockWorldWarehouse(canvas.seasonId)
+            }
         }
         val groups = warehouse?.optJSONArray("blocks")
         val warehouseBlocks = if (groups != null) {
@@ -307,7 +374,7 @@ private class BillBlockWorldWorkflow {
                 }
                 for (recordIndex in 0 until records.length()) {
                     val record = records.optJSONObject(recordIndex)
-                    if (record == null || record.optString("blockRecordId").isBlank()) {
+                    if (record == null || record.isNull("blockRecordId") || record.optString("blockRecordId").isBlank()) {
                         completeWarehouse = false
                         continue
                     }
@@ -328,6 +395,7 @@ private class BillBlockWorldWorkflow {
         return BlockWorldSnapshot(
             canvas = canvas,
             chapters = parseChapters(data.optJSONArray("chapterTasks")),
+            blockListsComplete = blockListsComplete,
             pendingBlocks = pendingBlocks,
             placedBlocks = placedBlocks,
             warehouseBlocks = warehouseBlocks,
@@ -347,7 +415,7 @@ private class BillBlockWorldWorkflow {
     private fun optionalInt(
         data: JSONObject,
         key: String,
-    ): Int? = data.takeIf { it.has(key) && !it.isNull(key) }?.optInt(key)
+    ): Int? = data.opt(key)?.toString()?.toIntOrNull()
 
     private fun parseChapters(chapters: JSONArray?): List<BlockWorldChapter> {
         if (chapters == null) {
@@ -386,10 +454,7 @@ private class BillBlockWorldWorkflow {
         return buildList {
             for (index in 0 until blocks.length()) {
                 val block = blocks.optJSONObject(index) ?: continue
-                val recordId = block.optString("blockRecordId")
-                if (recordId.isBlank()) {
-                    continue
-                }
+                val recordId = if (block.isNull("blockRecordId")) "" else block.optString("blockRecordId")
                 add(
                     BlockWorldBlock(
                         recordId = recordId,
@@ -550,8 +615,7 @@ private class BillBlockWorldWorkflow {
         val pendingCandidates = if (forMerge) {
             listOfNotNull(findPendingMergeBlock(snapshot))
         } else snapshot.pendingBlocks
-        val collected = collectPendingBlocks(snapshot, pendingCandidates)
-        if (collected.performed) return collected
+        collectPendingBlocks(snapshot, pendingCandidates)?.let { return it }
 
         val availableWarehouseBlocks = snapshot.warehouseBlocks.orEmpty().filter { block ->
             (forChapter || block.recordId !in reclaimedBlockIds) &&
@@ -570,8 +634,9 @@ private class BillBlockWorldWorkflow {
                 isValidBlock(it) && it.width <= snapshot.canvas.width && it.length <= snapshot.canvas.length
             }
             if (placementTarget != null) {
-                val moved = performCanvasSync(snapshot, placementTarget = placementTarget)
-                if (moved.performed) return moved
+                // 只有排不下才考虑合成或回收；同步失败不能继续操作旧画布。
+                val planned = planCanvasPlacement(snapshot, placementTarget)
+                if (planned != null) return performCanvasSync(snapshot.copy(placedBlocks = planned))
                 if (findSafeMergePair(snapshot) != null) return performMerge(snapshot)
                 if (pendingCandidates.any { it.recordId == placementTarget.recordId }) {
                     return performReclaim(snapshot)
@@ -590,10 +655,10 @@ private class BillBlockWorldWorkflow {
         val response =
             callAction("重新放置贴纸") {
                 AntMemberRpcCall.placeBillBlockWorldBlock(block.recordId, position.x, position.y)
-            } ?: return BlockWorldActionResult(performed = true)
+            } ?: return BlockWorldActionResult(performed = false)
         if (response.optString("status") != "PLACED") {
             Log.error("AntMemberBillBlockWorld", "重新放置贴纸未确认PLACED blockRecordId=${block.recordId} raw=$response")
-            return BlockWorldActionResult(performed = true)
+            return BlockWorldActionResult(performed = false)
         }
         createdBlockIds.add(block.recordId)
         Log.member("账单拼贴世界🧩仓库贴纸放置已接受#${block.recordId}，等待首页回查")
@@ -628,7 +693,7 @@ private class BillBlockWorldWorkflow {
     private fun collectPendingBlocks(
         snapshot: BlockWorldSnapshot,
         candidates: List<BlockWorldBlock>,
-    ): BlockWorldActionResult {
+    ): BlockWorldActionResult? {
         val remaining = candidates.distinctBy { it.recordId }.toMutableList()
         val blockItems = JSONArray()
         var plannedSnapshot = snapshot
@@ -645,12 +710,12 @@ private class BillBlockWorldWorkflow {
             )
             remaining.remove(block)
         }
-        if (blockItems.length() == 0) return BlockWorldActionResult(performed = false)
+        if (blockItems.length() == 0) return null
         val response = runCatching {
             JSONObject(AntMemberRpcCall.batchCollectBillBlockWorldBlocks(snapshot.canvas.seasonId, blockItems))
         }.getOrElse {
-            Log.printStackTrace("AntMemberBillBlockWorld", "批量领取贴纸响应异常，等待首页回查:", it)
-            return BlockWorldActionResult(performed = true)
+            Log.printStackTrace("AntMemberBillBlockWorld", "批量领取贴纸响应异常，本轮停止放置:", it)
+            return BlockWorldActionResult(performed = false)
         }
         if (!isSuccess(response)) {
             Log.error("AntMemberBillBlockWorld", "批量领取贴纸失败 raw=$response")
@@ -658,9 +723,10 @@ private class BillBlockWorldWorkflow {
         val itemResults = response.optJSONArray("itemResults")
         if (itemResults == null) {
             Log.error("AntMemberBillBlockWorld", "批量领取贴纸缺少itemResults raw=$response")
-            return BlockWorldActionResult(performed = true)
+            return BlockWorldActionResult(performed = false)
         }
         val results = (0 until itemResults.length()).mapNotNull { itemResults.optJSONObject(it) }
+        var placed = false
         for (index in 0 until blockItems.length()) {
             val recordId = blockItems.getJSONObject(index).getString("blockRecordId")
             val result = results.singleOrNull { it.optString("blockRecordId") == recordId }
@@ -669,18 +735,18 @@ private class BillBlockWorldWorkflow {
                 (!result.has("failCode") || result.optString("failCode") == "0")
             ) {
                 createdBlockIds.add(recordId)
+                placed = true
                 Log.member("账单拼贴世界🧩批量贴纸放置已接受#$recordId，等待首页回查")
             } else {
                 Log.error("AntMemberBillBlockWorld", "批量贴纸逐项放置未确认 blockRecordId=$recordId raw=${result ?: response}")
             }
         }
-        return BlockWorldActionResult(performed = true)
+        return BlockWorldActionResult(performed = placed)
     }
 
     private fun performCanvasSync(
         snapshot: BlockWorldSnapshot,
         moveOne: Boolean = false,
-        placementTarget: BlockWorldBlock? = null,
     ): BlockWorldActionResult {
         if (snapshot.placedBlocks.any { it.posX == null || it.posY == null || !isValidBlock(it) }) {
             Log.member("账单拼贴世界⏭️画布缺少可同步的完整贴纸结构，停止当前链路")
@@ -695,8 +761,6 @@ private class BillBlockWorldWorkflow {
                     }
                 }
             }
-        } else if (placementTarget != null) {
-            planCanvasPlacement(snapshot, placementTarget)
         } else snapshot.placedBlocks
         if (plannedBlocks == null) return BlockWorldActionResult(performed = false)
         val positions =
@@ -712,10 +776,9 @@ private class BillBlockWorldWorkflow {
             }
         callAction("优化同步画布") {
             AntMemberRpcCall.syncBillBlockWorldCanvas(snapshot.canvas.seasonId, positions)
-        } ?: return BlockWorldActionResult(performed = true)
-        syncedCreatedBlockIds.addAll(createdBlockIds)
+        } ?: return BlockWorldActionResult(performed = false)
         Log.member("账单拼贴世界🧩完整画布同步请求已接受，等待首页回查")
-        return BlockWorldActionResult(performed = true)
+        return BlockWorldActionResult(performed = true, syncedBlocks = plannedBlocks)
     }
 
     private fun planCanvasPlacement(
@@ -793,13 +856,12 @@ private class BillBlockWorldWorkflow {
                     position.y,
                 )
             }
-        if (mergeResponse == null) {
-            return BlockWorldActionResult(performed = true)
+        if (mergeResponse == null) return BlockWorldActionResult(performed = false)
+        if (mergeResponse.has("mainBlockId") && mergeResponse.optString("mainBlockId") != mainBlock.recordId) {
+            Log.error("AntMemberBillBlockWorld", "合成回执与提交的主贴纸不一致，停止后续操作")
+            return BlockWorldActionResult(performed = false)
         }
-        createdBlockIds.remove(mergedBlock.recordId)
-        syncedCreatedBlockIds.remove(mergedBlock.recordId)
-        Log.member("账单拼贴世界🧩合成贴纸#${mainBlock.configId}")
-        return BlockWorldActionResult(performed = true)
+        return BlockWorldActionResult(performed = true, mergedPair = mergePair)
     }
 
     private fun performReclaim(snapshot: BlockWorldSnapshot): BlockWorldActionResult {
@@ -811,12 +873,8 @@ private class BillBlockWorldWorkflow {
         }
         callAction("回收贴纸") {
             AntMemberRpcCall.reclaimBillBlockWorldBlock(block.recordId)
-        } ?: return BlockWorldActionResult(performed = true)
-        createdBlockIds.remove(block.recordId)
-        syncedCreatedBlockIds.remove(block.recordId)
-        reclaimedBlockIds.add(block.recordId)
-        Log.member("账单拼贴世界🧩回收贴纸#${block.configId}")
-        return BlockWorldActionResult(performed = true)
+        } ?: return BlockWorldActionResult(performed = false)
+        return BlockWorldActionResult(performed = true, reclaimedBlock = block)
     }
 
     private fun advanceChapter(chapterId: String): Boolean {
@@ -825,9 +883,7 @@ private class BillBlockWorldWorkflow {
                 AntMemberRpcCall.advanceBillBlockWorldChapter(chapterId)
             } ?: return false
         if (response.optBoolean("rewardPending", false)) {
-            Log.member("账单拼贴世界⏭️章节奖励仍待处理，已回查确认状态")
-        } else {
-            Log.member("账单拼贴世界🏁推进章节成功")
+            Log.member("账单拼贴世界⏭️章节奖励仍待处理，等待首页确认")
         }
         return true
     }
@@ -853,8 +909,8 @@ private class BillBlockWorldWorkflow {
         val placedBlocks =
             snapshot.placedBlocks.filter { block ->
                 isValidBlock(block) &&
-                    block.posX != null &&
-                    block.posY != null
+                    block.posX != null && block.posX <= snapshot.canvas.width - block.width &&
+                    block.posY != null && block.posY <= snapshot.canvas.length - block.length
             }
         for (index in placedBlocks.indices) {
             val mainBlock = placedBlocks[index]
@@ -988,5 +1044,6 @@ private class BillBlockWorldWorkflow {
         return adjacency
     }
 
-    private fun isValidBlock(block: BlockWorldBlock): Boolean = block.width > 0 && block.length > 0
+    private fun isValidBlock(block: BlockWorldBlock): Boolean =
+        block.recordId.isNotBlank() && block.width > 0 && block.length > 0
 }
