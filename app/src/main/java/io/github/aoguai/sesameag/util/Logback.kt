@@ -130,7 +130,7 @@ object Logback {
                 nextMidnightMillis = calculateNextMidnight(now)
                 return
             }
-            // Before migration only the module-private diagnostic log is available.
+            // 私有存储初始化失败时，仍需记录模块诊断日志。
             if (processName == General.MODULE_PACKAGE_NAME) {
                 val directory = File(context.filesDir, "logs/diagnostics")
                 check(File(directory, "bak").isDirectory || File(directory, "bak").mkdirs())

@@ -103,27 +103,27 @@ class MainActivity : ComponentActivity() {
     private val confirmStorageRestore = MutableStateFlow(false)
     private val backupLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) lifecycleScope.launch {
-            val before = PrivateStorage.state.value
-            if (before.busy) return@launch
-            PrivateStorage.update(before.copy(busy = true, message = "正在导出完整备份"))
+            var state = PrivateStorage.state.value
+            if (!state.ready || state.busy) return@launch
+            PrivateStorage.update(state.copy(busy = true, message = "正在导出完整备份"))
             try {
-                if (before.ready) StorageBackup.export(this@MainActivity, uri) else PrivateStorage.backupLegacy(uri)
-                ToastUtil.showToast(this@MainActivity, "完整备份已导出并校验")
+                StorageBackup.export(this@MainActivity, uri)
+                state = state.copy(message = "完整备份已导出并校验")
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
-                PrivateStorage.update(before.copy(message = "备份失败：${failure.message}"))
-                ToastUtil.showToast(this@MainActivity, "备份失败：${failure.message}")
-            } finally { PrivateStorage.update(PrivateStorage.state.value.copy(busy = false)) }
+                state = state.copy(message = "备份失败：${failure.message}")
+            } finally { PrivateStorage.update(state) }
+            ToastUtil.showToast(this@MainActivity, state.message)
         }
     }
     private val restoreLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) lifecycleScope.launch {
             val before = PrivateStorage.state.value
-            if (before.busy) return@launch
+            if (!before.ready || before.busy) return@launch
             PrivateStorage.update(before.copy(busy = true, message = "正在校验并恢复完整备份"))
             try {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                    if (before.ready) StorageBackup.restore(applicationContext, uri) else PrivateStorage.restoreLegacy(uri)
+                    StorageBackup.restore(applicationContext, uri)
                     Config.unload()
                     io.github.aoguai.sesameag.util.maps.UserMap.unload()
                     io.github.aoguai.sesameag.data.Statistics.unload()
@@ -132,8 +132,7 @@ class MainActivity : ComponentActivity() {
                 }
                 viewModel.refreshUserConfigs()
                 refreshEnvironment()
-                ToastUtil.showToast(this@MainActivity, if (PrivateStorage.state.value.cleanupPending)
-                    "备份已恢复，部分旧数据待清理" else "备份已恢复，请重新打开目标应用")
+                ToastUtil.showToast(this@MainActivity, "备份已恢复，请重新打开目标应用")
             } catch (failure: Exception) {
                 if (failure is kotlinx.coroutines.CancellationException) throw failure
                 val state = PrivateStorage.state.value
@@ -250,7 +249,6 @@ class MainActivity : ComponentActivity() {
                     ModuleDiagnostics.event("executor", "changed", "state=${it.javaClass.simpleName} type=${(it as? CommandUtil.ServiceStatus.Active)?.type ?: "unknown"}")
                     refreshPermissionHealth()
                     viewModel.onExecutorStateChanged()
-                    if (it is CommandUtil.ServiceStatus.Active && PrivateStorage.state.value.needsInspection) PrivateStorage.inspect()
                     if (activePermissionMode == PermissionRequestMode.MANUAL_CARD ||
                         pendingPermissionRequest == PermissionRequirement.SHELL_EXECUTOR
                     ) {
@@ -260,23 +258,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            var storageInitialized = false
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 PrivateStorage.state.collectLatest { state ->
-                    if (state.ready && !state.busy && !storageInitialized) {
-                        storageInitialized = true
-                        Log.init(this@MainActivity)
+                    if (state.ready && !state.busy && !hasPermissions) {
                         refreshEnvironment()
+                    } else {
+                        refreshPermissionHealth()
                     }
-                    refreshPermissionHealth()
                 }
             }
         }
-        if (PrivateStorage.state.value.needsInspection) lifecycleScope.launch { PrivateStorage.inspect() }
         continuePermissionQueueOrAuto()
-        if (io.github.aoguai.sesameag.storage.PrivateStorage.state.value.let { it.ready && it.cleanupPending }) {
-            lifecycleScope.launch { io.github.aoguai.sesameag.storage.PrivateStorage.retryCleanup() }
-        }
 
         // 4. 同步图标状态
         val prefs = getSharedPreferences(PREFERENCES_KEY, MODE_PRIVATE)
@@ -294,7 +286,7 @@ class MainActivity : ComponentActivity() {
             val accountSlots by viewModel.accountSlots.collectAsStateWithLifecycle()
             val permissionHealth by viewModel.permissionHealth.collectAsStateWithLifecycle()
             val isDynamicColor by ThemeManager.isDynamicColor.collectAsStateWithLifecycle()
-            val storageState by io.github.aoguai.sesameag.storage.PrivateStorage.state.collectAsStateWithLifecycle()
+            val storageState by PrivateStorage.state.collectAsStateWithLifecycle()
             val clearFailurePaths by clearModuleDataFailures.collectAsStateWithLifecycle()
             val showRestoreConfirmation by confirmStorageRestore.collectAsStateWithLifecycle()
 
@@ -314,13 +306,15 @@ class MainActivity : ComponentActivity() {
                         } },
                     )
                 }
-                if (storageState.ready && storageState.busy) {
+                if (storageState.busy) {
                     androidx.compose.material3.AlertDialog(
                         onDismissRequest = {},
                         title = { androidx.compose.material3.Text(storageState.message) },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                androidx.compose.material3.Text("请保持本应用在前台，等待操作完成。期间不要返回、切换应用、锁屏、打开其他应用或清理后台。")
+                                if (storageState.ready) {
+                                    androidx.compose.material3.Text("请保持本应用在前台，等待操作完成。期间不要返回、切换应用、锁屏、打开其他应用或清理后台。")
+                                }
                                 androidx.compose.material3.LinearProgressIndicator()
                             }
                         },
@@ -328,15 +322,32 @@ class MainActivity : ComponentActivity() {
                     )
                     return@AppTheme
                 }
-                io.github.aoguai.sesameag.ui.screen.components.StorageMigrationDialog(
-                    state = storageState,
-                    onMigrate = { lifecycleScope.launch { if (storageState.needsInspection) PrivateStorage.inspect() else PrivateStorage.migrate() } },
-                    onBackup = { backupLauncher.launch("sesame-backup-${System.currentTimeMillis()}.zip") },
-                    onRestore = { confirmStorageRestore.value = true },
-                    onAuthorize = { requestPermissionFromCard(PermissionRequirement.SHELL_EXECUTOR) },
-                    onExit = ::finish,
-                )
-                if (!storageState.ready) return@AppTheme
+                if (!storageState.ready) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = ::finish,
+                        title = { androidx.compose.material3.Text("私有存储不可用") },
+                        text = { androidx.compose.material3.Text(storageState.message) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = {
+                                lifecycleScope.launch {
+                                    PrivateStorage.update(PrivateStorage.State(busy = true))
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            PrivateStorage.initialize(applicationContext)
+                                            if (PrivateStorage.isReady) Log.init(applicationContext)
+                                        }
+                                    } finally {
+                                        PrivateStorage.update(PrivateStorage.state.value.copy(busy = false))
+                                    }
+                                }
+                            }) { androidx.compose.material3.Text("重试") }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(onClick = ::finish) { androidx.compose.material3.Text("退出") }
+                        },
+                    )
+                    return@AppTheme
+                }
                 MainScreen(
                     oneWord = oneWord,
                     activeUserName = activeUser?.showName ?: "未载入账号",
@@ -556,7 +567,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshEnvironment() {
         LsposedServiceManager.refreshScope()
         viewModel.refreshModuleFrameworkStatus()
-        hasPermissions = io.github.aoguai.sesameag.storage.PrivateStorage.isReady
+        hasPermissions = PrivateStorage.isReady
         if (hasPermissions) {
             viewModel.initAppLogic()
             viewModel.refreshUserConfigs()
@@ -606,32 +617,19 @@ class MainActivity : ComponentActivity() {
     private fun onRuntimePermissionRequestFinished(result: Map<String, Boolean>) {
         val deniedPermission = pendingPermissionRequest
         ModuleDiagnostics.event("permission", "returned", "requirement=$deniedPermission granted=${result.values.all { it }} answered=${result.isNotEmpty()}")
-        if (deniedPermission in setOf(
-                PermissionRequirement.MODULE_FILE,
-                PermissionRequirement.MODULE_NOTIFICATION
-            ) && result.isNotEmpty() && !result.values.all { it }
-        ) {
-            deniedPermissionsThisVisibility.add(deniedPermission!!)
+        if (deniedPermission == PermissionRequirement.MODULE_NOTIFICATION && result.isNotEmpty() && !result.values.all { it }) {
+            deniedPermissionsThisVisibility.add(deniedPermission)
         }
         pendingPermissionRequest = null
         continuePermissionQueueOrAuto()
     }
 
     private fun requestPermissionFromCard(permission: PermissionRequirement) {
-        if (permission == PermissionRequirement.MODULE_FILE) {
-            if (io.github.aoguai.sesameag.storage.PrivateStorage.isReady) {
-                lifecycleScope.launch { io.github.aoguai.sesameag.storage.PrivateStorage.retryCleanup() }
-            } else {
-                ToastUtil.showToast(this, "请先完成配置迁移")
-            }
-            return
-        }
         val targetPackage = when (permission) {
             PermissionRequirement.TARGET_EXACT_ALARM, PermissionRequirement.TARGET_BATTERY -> General.PACKAGE_NAME
             else -> packageName
         }
         val settingsIntent = when (permission) {
-            PermissionRequirement.MODULE_FILE -> null
             PermissionRequirement.MODULE_NOTIFICATION -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, targetPackage)
             PermissionRequirement.MODULE_EXACT_ALARM, PermissionRequirement.TARGET_EXACT_ALARM -> {
@@ -651,7 +649,6 @@ class MainActivity : ComponentActivity() {
                 return
             }
             val fallbackAction = when (permission) {
-                PermissionRequirement.MODULE_FILE -> null
                 PermissionRequirement.MODULE_EXACT_ALARM, PermissionRequirement.TARGET_EXACT_ALARM ->
                     Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
                 else -> null
@@ -695,7 +692,7 @@ class MainActivity : ComponentActivity() {
         }
         activePermissionMode = mode
         activePermissionOrder = order
-        hasPermissions = io.github.aoguai.sesameag.storage.PrivateStorage.isReady
+        hasPermissions = PrivateStorage.isReady
         if (hasPermissions) {
             viewModel.initAppLogic()
         }
@@ -914,18 +911,14 @@ class MainActivity : ComponentActivity() {
             hookExactAlarmAllowed = targetPermissionSnapshot?.targetExactAlarmAllowed,
             requesting = requesting
         )
+        val storageState = PrivateStorage.state.value
         val items = listOf(
             PermissionHealthItem(
                 requirement = PermissionRequirement.MODULE_FILE,
-                status = statusForGranted(
-                    PermissionRequirement.MODULE_FILE,
-                    io.github.aoguai.sesameag.storage.PrivateStorage.isReady,
-                    requesting
-                ),
+                status = if (storageState.ready) PermissionStatus.GRANTED else PermissionStatus.UNAVAILABLE,
                 policy = PermissionPolicy.MANUAL_CRITICAL,
                 title = "私有配置存储",
-                description = io.github.aoguai.sesameag.storage.PrivateStorage.state.value.message,
-                actionLabel = if (io.github.aoguai.sesameag.storage.PrivateStorage.state.value.cleanupPending) "清理旧副本" else null
+                description = storageState.message
             ),
             PermissionHealthItem(
                 requirement = PermissionRequirement.MODULE_NOTIFICATION,

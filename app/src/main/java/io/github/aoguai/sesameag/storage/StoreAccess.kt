@@ -388,9 +388,11 @@ object StoreAccess {
                 }
                 installed = true
                 val cleaned = !previous.exists() || previous.deleteRecursively()
-                PrivateStorage.update(PrivateStorage.State(ready = true, busy = PrivateStorage.state.value.busy,
-                    message = if (cleaned) "配置已保存到应用私有目录" else "配置已恢复，旧私有副本待下次启动清理",
-                    cleanupPending = PrivateStorage.state.value.cleanupPending))
+                PrivateStorage.update(PrivateStorage.State(
+                    ready = true,
+                    busy = PrivateStorage.state.value.busy,
+                    message = if (cleaned) "配置已保存到应用私有目录" else "配置已恢复，旧私有副本待下次启动清理"
+                ))
             }
             if (root.exists()) io.github.aoguai.sesameag.util.Logback.withFileLoggingPaused(install) else install()
         } finally {

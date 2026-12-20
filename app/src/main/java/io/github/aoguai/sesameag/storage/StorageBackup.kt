@@ -13,22 +13,17 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-/** Full-store backups are independent of the removable legacy-directory migration. */
+/** 完整备份与恢复只使用模块私有存储。 */
 object StorageBackup {
     data class Entry(val name: String, val length: Long, val sha256: String)
     data class Snapshot(val directory: File, val entries: List<Entry>)
 
-    suspend fun export(context: Context, uri: Uri) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            exportDirectory(context, uri, PrivateStorage.root)
-        }
-    }
-
-    internal fun exportDirectory(context: Context, uri: Uri, root: File) {
+    suspend fun export(context: Context, uri: Uri) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val archive = File.createTempFile("store-backup-", ".zip", context.cacheDir)
         try {
             val manifest = JSONArray()
-            val writeArchive = {
+            StoreAccess.transaction {
+                val root = PrivateStorage.root
                 ZipOutputStream(archive.outputStream().buffered()).use { output ->
                     root.walkTopDown().forEach { file ->
                         if (file == root) return@forEach
@@ -61,7 +56,6 @@ object StorageBackup {
                     output.closeEntry()
                 }
             }
-            if (root == PrivateStorage.root) StoreAccess.transaction(writeArchive) else writeArchive()
             val destination = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("无法创建备份文件")
             destination.use { output -> archive.inputStream().use { it.copyTo(output) }; output.flush() }
             val saved = context.contentResolver.openInputStream(uri) ?: throw IOException("无法校验已导出的备份")
@@ -69,7 +63,7 @@ object StorageBackup {
         } finally { archive.delete() }
     }
 
-    internal fun read(context: Context, uri: Uri): Snapshot {
+    private fun read(context: Context, uri: Uri): Snapshot {
         val archive = File.createTempFile("store-restore-", ".zip", context.cacheDir)
         val directory = File(context.noBackupFilesDir, "store-restore-pending")
         check(!directory.exists() || directory.deleteRecursively()) { "无法清理上次恢复的临时文件" }
@@ -153,7 +147,7 @@ object StorageBackup {
         }
     }
 
-    internal fun digest(file: File): String = file.inputStream().use(::digest)
+    private fun digest(file: File): String = file.inputStream().use(::digest)
     private fun digest(input: java.io.InputStream): String {
         val value = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(64 * 1024)
@@ -161,7 +155,7 @@ object StorageBackup {
         return value.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    internal fun validateAndRecover(root: File) {
+    private fun validateAndRecover(root: File) {
         val config = File(root, "config")
         config.listFiles()?.filter { it.isDirectory }?.forEach { account ->
             val journal = File(account, ".account-transaction.json")

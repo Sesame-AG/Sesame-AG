@@ -91,32 +91,6 @@ internal class SafeRootShell : Shell {
         )
     }
 
-    /** Select once before migration; never retry a filesystem mutation on another su path. */
-    internal fun streamingCommandFactory(): (String) -> Process {
-        for (suPath in resolveSuCandidates()) {
-            val direct = runCatching { runSuWithArgs(suPath, "/system/bin/id -u") }.getOrNull()
-            if (direct?.isSuccess == true && direct.stdout.trim() == "0") {
-                return { command ->
-                    ProcessBuilder(suPath, "-c", command).redirectError(File("/dev/null")).start()
-                }
-            }
-            val interactive = runCatching { runSuInteractively(suPath, "/system/bin/id -u") }.getOrNull()
-            if (interactive?.isSuccess == true && interactive.stdout.trim() == "0") {
-                return { command ->
-                    val process = ProcessBuilder(suPath).redirectError(File("/dev/null")).start()
-                    try {
-                        process.outputStream.use { it.write((command + "\nexit\n").toByteArray(Charsets.UTF_8)) }
-                        process
-                    } catch (failure: Throwable) {
-                        process.destroy()
-                        throw failure
-                    }
-                }
-            }
-        }
-        throw IllegalStateException("迁移没有可用的 Root 通道")
-    }
-
     private fun resolveSuCandidates(): List<String> {
         val pathCandidates = System.getenv("PATH")
             .orEmpty()

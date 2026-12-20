@@ -236,7 +236,7 @@ class ApplicationHook {
                         return@execute
                     }
                     if (!io.github.aoguai.sesameag.util.CommandUtil.connectStorage(context)) {
-                        android.util.Log.w(TAG, "模块存储未就绪，请打开模块完成数据迁移")
+                        android.util.Log.w(TAG, "模块存储连接失败，停止抓包进程初始化")
                         return@execute
                     }
                     if (runCatching { io.github.aoguai.sesameag.storage.StoreAccess.holdHostLock() }.onFailure {
@@ -277,7 +277,7 @@ class ApplicationHook {
                         return@execute
                     }
                     if (!io.github.aoguai.sesameag.util.CommandUtil.connectStorage(context)) {
-                        android.util.Log.w(TAG, "模块存储未就绪，请打开模块完成数据迁移")
+                        android.util.Log.w(TAG, "模块存储连接失败，停止宿主主进程初始化")
                         return@execute
                     }
                     if (runCatching { io.github.aoguai.sesameag.storage.StoreAccess.holdHostLock() }.onFailure {
