@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Forest
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -100,6 +101,7 @@ private fun iconFor(channel: LogChannel): ImageVector {
         LogChannel.ORCHARD, LogChannel.FARM, LogChannel.STALL -> Icons.Rounded.Agriculture
         LogChannel.GOLDEN_BEAN -> Icons.Rounded.EmojiEvents
         LogChannel.MEMBER, LogChannel.YOUTH_PRIVILEGE, LogChannel.SESAME_CREDIT -> Icons.Rounded.CardMembership
+        LogChannel.GUARD -> Icons.Rounded.Security
         LogChannel.SPORTS -> Icons.AutoMirrored.Rounded.DirectionsRun
         LogChannel.DEBUG, LogChannel.RUNTIME -> Icons.Rounded.BugReport
         LogChannel.ERROR -> Icons.Rounded.ErrorOutline

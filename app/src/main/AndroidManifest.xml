@@ -73,6 +73,18 @@
             </intent-filter>
         </service>
 
+        <!-- 进程守护常驻服务：守护开关打开时保持模块进程处于前台优先级 -->
+        <service
+            android:name="io.github.aoguai.sesameag.guard.GuardKeepAliveService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="进程守护常驻，保持失活检测链路存活" />
+        </service>
+
         <receiver
             android:name="io.github.aoguai.sesameag.hook.keepalive.ScheduledTriggerReceiver"
             android:enabled="true"
@@ -92,6 +104,12 @@
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- 进程守护：失活检查闹钟入口；开机 / 时间变更 / 换包恢复统一由 ScheduleReconcileReceiver 负责 -->
+        <receiver
+            android:name="io.github.aoguai.sesameag.guard.AlipayGuardReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <!-- 手动声明 Shizuku Provider，解决 provider is null 报错 -->
         <provider

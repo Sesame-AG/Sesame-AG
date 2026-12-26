@@ -121,14 +121,20 @@ object StorageBackup {
     suspend fun restore(context: Context, uri: Uri): Snapshot = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         PrivateStorage.requireReady()
         val snapshot = read(context, uri)
+        // 恢复流程会主动 force-stop 目标应用；进程守护必须让路，否则会在快照安装到一半时把应用拉起来。
+        io.github.aoguai.sesameag.guard.GuardMaintenance.begin(context, "恢复备份")
         try {
             val result = CommandUtil.executeCommand(context, "am force-stop --user 0 ${General.PACKAGE_NAME} && printf stopped")
             check(result?.trim() == "stopped") { "无法停止目标应用，原配置未改变" }
             StoreAccess.installSnapshot(snapshot.directory)
+            // 恢复完成视为一次新的起点，重置定时重启计时基线，避免紧接着再主动重启一次。
+            runCatching { io.github.aoguai.sesameag.guard.AlipayProcessGuard.markBaseline(context) }
             snapshot
         } catch (failure: Throwable) {
             snapshot.directory.deleteRecursively()
             throw failure
+        } finally {
+            io.github.aoguai.sesameag.guard.GuardMaintenance.end(context)
         }
     }
 

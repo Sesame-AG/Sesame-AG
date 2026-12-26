@@ -36,6 +36,8 @@ enum class ModelGroup(
     MYBANK("MYBANK", "网商银行", "svg/group/member.svg"),
     /** 芝麻信用 */
     SESAME_CREDIT("SESAME_CREDIT", "芝麻信用", "svg/group/member.svg"),
+    /** 进程守护 */
+    GUARD("GUARD", "进程守护", "svg/group/other.svg"),
     /** 其他 */
     OTHER("OTHER", "其他", "svg/group/other.svg");
 

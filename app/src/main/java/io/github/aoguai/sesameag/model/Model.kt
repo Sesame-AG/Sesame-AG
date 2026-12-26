@@ -19,15 +19,16 @@ abstract class Model {
     val enableField: BooleanModelField
     
     init {
-        val modelName = getName().orEmpty()
-        this.enableField = BooleanModelField("enable", enableFieldName, false).withDesc(
-            "控制${modelName}模块的总开关；关闭后会跳过该模块的全部自动任务。"
-        )
+        this.enableField = BooleanModelField("enable", enableFieldName, false).withDesc(enableFieldDesc)
     }
     
     /** 获取启用字段名称 */
     open val enableFieldName: String
         get() = "开启${getName() ?: ""}"
+
+    /** 启用字段的说明文案；需要在使用说明里交代操作步骤的模块可覆盖 */
+    open val enableFieldDesc: String
+        get() = "控制${getName().orEmpty()}模块的总开关；关闭后会跳过该模块的全部自动任务。"
     
     /** 判断模型是否启用 */
     fun isEnable(): Boolean = enableField.value ?: false

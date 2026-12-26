@@ -161,6 +161,15 @@ class MainActivity : ComponentActivity() {
     private var latestTargetPermissionSnapshot: TargetPermissionSnapshot? = null
     private var pendingTargetPermissionSnapshotToken: Long = 0L
 
+    /** 守护开启后是否已就电池优化豁免弹过系统确认框，避免每次回前台都打扰 */
+    private var batteryExemptionRequested = false
+
+    /** 保活白名单上次同步时间，限制为低频下发 */
+    private var keepAliveWhitelistSyncedAt = 0L
+
+    /** 保活白名单重新下发的间隔（30 分钟） */
+    private val keepAliveWhitelistIntervalMs = 30 * 60 * 1000L
+
     private val autoCriticalPermissions = listOf(
         PermissionRequirement.LSPOSED_TARGET_SCOPE
     )
@@ -273,7 +282,6 @@ class MainActivity : ComponentActivity() {
         // 4. 同步图标状态
         val prefs = getSharedPreferences(PREFERENCES_KEY, MODE_PRIVATE)
         IconManager.syncIconState(this, prefs.getBoolean("is_icon_hidden", false))
-
 
         // 5. 设置 Compose 内容
         setContent {
@@ -519,6 +527,9 @@ class MainActivity : ComponentActivity() {
         val activeUserId = DataStore.get("activedUser", io.github.aoguai.sesameag.entity.UserEntity::class.java)?.userId
         val detail = "task=${task.name} account=${ModuleDiagnostics.account(activeUserId)}"
         ModuleDiagnostics.event("manual_task", "requested", detail)
+        if (task == CustomTask.GUARD) {
+            return runGuardCheckNow(detail)
+        }
         if (!AccountSlotRegistry.isExecutableUser(activeUserId)) {
             ModuleDiagnostics.event("manual_task", "rejected", "$detail reason=account_not_executable")
             ToastUtil.showToast(this, "当前账号不在可执行槽位，无法运行手动任务")
@@ -551,6 +562,47 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 守护开启时的系统级保活补齐：常驻前台服务由配置链路负责拉起，这里补两项系统授权——
+     * 电池优化豁免（系统确认框，本 Activity 会话内只请求一次）与 Root 白名单（低频同步）。
+     */
+    private fun syncGuardKeepAlive() {
+        val enabled = runCatching {
+            io.github.aoguai.sesameag.guard.AlipayGuardSettings.resolve(this).enabled
+        }.getOrDefault(false)
+        if (!enabled) return
+        if (!batteryExemptionRequested &&
+            !io.github.aoguai.sesameag.util.PermissionUtil.checkBatteryPermissions(this, packageName)
+        ) {
+            batteryExemptionRequested = true
+            io.github.aoguai.sesameag.util.PermissionUtil.checkOrRequestBatteryPermissions(this, packageName)
+        }
+        val now = System.currentTimeMillis()
+        if (now - keepAliveWhitelistSyncedAt < keepAliveWhitelistIntervalMs) return
+        keepAliveWhitelistSyncedAt = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { io.github.aoguai.sesameag.guard.GuardWhitelist.apply(applicationContext) }
+                .onFailure {
+                    io.github.aoguai.sesameag.util.Log.printStackTrace("MainActivity", "同步保活白名单失败", it)
+                }
+        }
+    }
+
+    /** 进程守护手动触发：在模块进程内直接跑一次失活检查，不经过目标应用广播。 */
+    private fun runGuardCheckNow(detail: String): LogSource? {
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { io.github.aoguai.sesameag.guard.AlipayGuardScheduler.runCheck(applicationContext) }
+                .onSuccess { ModuleDiagnostics.event("manual_task", "sent", "$detail guard_check=done") }
+                .onFailure {
+                    io.github.aoguai.sesameag.util.Log.printStackTrace("MainActivity", "执行进程守护检查失败", it)
+                    ModuleDiagnostics.event("manual_task", "failed", "$detail error=${it.javaClass.simpleName}")
+                }
+        }
+        ToastUtil.showToast(this, "已触发一次进程守护检查")
+        val logFile = Files.getLogFile(LogChannel.GUARD)
+        return if (logFile.exists()) LogSource.FilePath(logFile.absolutePath) else null
+    }
+
     private fun setupShizuku() {
         Shizuku.addRequestPermissionResultListener(shizukuListener)
         if (!Shizuku.pingBinder()) return
@@ -580,6 +632,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.onForegroundStarted()
         refreshEnvironment()
+        // 进程守护：把界面上的守护开关与节奏同步为生效值并重排调度
+        runCatching { io.github.aoguai.sesameag.guard.AlipayGuardScheduler.applySettings(this) }
+            .onFailure { io.github.aoguai.sesameag.util.Log.printStackTrace("MainActivity", "同步进程守护配置失败", it) }
+        syncGuardKeepAlive()
         if (
             pendingPermissionRequest == PermissionRequirement.LSPOSED_TARGET_SCOPE &&
             LsposedServiceManager.hasTargetScope(General.PACKAGE_NAME)

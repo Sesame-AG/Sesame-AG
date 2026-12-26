@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.data.Config
 import io.github.aoguai.sesameag.entity.friend.FriendCenterConfig
 import io.github.aoguai.sesameag.model.ConfigPortScope
 import io.github.aoguai.sesameag.model.Model
+import io.github.aoguai.sesameag.task.guard.AlipayGuard
 import io.github.aoguai.sesameag.util.Files
 import io.github.aoguai.sesameag.util.JsonUtil
 import io.github.aoguai.sesameag.util.friend.FriendRepository
@@ -57,7 +58,22 @@ object SettingsTransferExporter {
             } else {
                 mutableListOf()
             },
-            friendCenter = if (canExportPrivate) copyFriendCenter(safeUserId) else null
+            friendCenter = if (canExportPrivate) copyFriendCenter(safeUserId) else null,
+            guard = readGuard()
+        )
+    }
+
+    /** 读取进程守护字段，作为独立语句写入备份，恢复时单独回写。 */
+    private fun readGuard(): GuardSettingsSnapshot {
+        val model = Model.getModel(AlipayGuard::class.java)
+        return GuardSettingsSnapshot(
+            enabled = model?.enableField?.value ?: false,
+            autoRestart = AlipayGuard.autoRestartAfterDead.value,
+            forceStopBeforeRestart = AlipayGuard.forceStopBeforeRestart.value,
+            checkIntervalSec = AlipayGuard.checkIntervalSec.value,
+            periodicRestart = AlipayGuard.periodicRestartEnabled.value,
+            periodicRestartMinutes = AlipayGuard.periodicRestartMinutes.value,
+            requireScreenOff = AlipayGuard.requireScreenOff.value
         )
     }
 

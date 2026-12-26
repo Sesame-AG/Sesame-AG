@@ -16,6 +16,7 @@ enum class LogModuleDomain(val displayName: String) {
     SPORTS("运动"),
     GREEN_FINANCE("绿色经营"),
     SESAME_CREDIT("芝麻信用"),
+    GUARD("进程守护"),
     SYSTEM("系统");
 }
 
@@ -244,6 +245,17 @@ enum class LogChannel(
         visibleInViewer = true,
         logTag = "芝麻信用"
     ),
+    GUARD(
+        loggerName = "guard",
+        displayName = "进程守护日志",
+        moduleDomain = LogModuleDomain.GUARD,
+        techKind = LogTechKind.BUSINESS,
+        description = "进程守护的失活探测、自动重启与定时重启调度日志",
+        viewerGroup = LogViewerGroup.MODULES,
+        mirrorToRecord = true,
+        visibleInViewer = true,
+        logTag = "进程守护"
+    ),
     RUNTIME(
         loggerName = "runtime",
         displayName = "运行时日志",
@@ -380,6 +392,13 @@ object LogCatalog {
         ),
         LogChannel.SESAME_CREDIT to setOf(
             "AntSesameCredit"
+        ),
+        LogChannel.GUARD to setOf(
+            "AlipayGuard",
+            "AlipayProcessGuard",
+            "AlipayGuardScheduler",
+            "AlipayGuardReceiver",
+            "进程守护"
         )
     )
 

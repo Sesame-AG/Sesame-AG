@@ -161,6 +161,10 @@ object Notify {
         runningTasks.updateAndGet { it.copy(displayOrder = order) }
     }
 
+    /** 当前进程是否登记了正在执行的任务；供依赖调度让路的模块（如进程守护）查询。 */
+    @JvmStatic
+    fun hasRunningTasks(): Boolean = runningTasks.get().names.isNotEmpty()
+
     @JvmStatic
     fun startRunning(context: Context) {
         try {

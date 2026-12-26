@@ -33,6 +33,17 @@ data class SettingsTransferCacheEntry(
     var content: String = ""
 )
 
+/** 进程守护（AlipayGuard）字段快照，随备份一起导出，恢复时整段回写。 */
+data class GuardSettingsSnapshot(
+    var enabled: Boolean? = null,
+    var autoRestart: Boolean? = null,
+    var forceStopBeforeRestart: Boolean? = null,
+    var checkIntervalSec: Int? = null,
+    var periodicRestart: Boolean? = null,
+    var periodicRestartMinutes: Int? = null,
+    var requireScreenOff: Boolean? = null
+)
+
 data class SettingsTransferPackageV1(
     var schemaVersion: Int = SettingsTransferCodec.SCHEMA_VERSION,
     var exportMode: SettingsTransferExportMode = SettingsTransferExportMode.SHARE,
@@ -44,7 +55,8 @@ data class SettingsTransferPackageV1(
     var genericCaches: MutableList<SettingsTransferCacheEntry> = mutableListOf(),
     var privateConfig: ConfigTransferSnapshot? = null,
     var privateCaches: MutableList<SettingsTransferCacheEntry> = mutableListOf(),
-    var friendCenter: FriendCenterConfig? = null
+    var friendCenter: FriendCenterConfig? = null,
+    var guard: GuardSettingsSnapshot? = null
 )
 
 data class IpChouChouLeLegacyCacheSnapshot(
@@ -61,7 +73,8 @@ data class ResolvedSettingsImport(
     val privateConfig: ConfigTransferSnapshot?,
     val privateCaches: List<SettingsTransferCacheEntry>,
     val friendCenter: FriendCenterConfig?,
-    val canApplyPrivate: Boolean
+    val canApplyPrivate: Boolean,
+    val guard: GuardSettingsSnapshot? = null
 )
 
 data class SettingsTransferApplyResult(

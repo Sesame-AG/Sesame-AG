@@ -193,6 +193,21 @@ object Log {
         runtime(formatTaggedMessage(tag, msg))
     }
 
+    /** 进程守护日志：写入专属「进程守护日志」通道，同时镜像到总览日志。 */
+    @JvmStatic
+    fun keepalive(tag: String, msg: String) {
+        write(LogChannel.GUARD, Severity.INFO, formatTaggedMessage(tag, msg))
+    }
+
+    @JvmStatic
+    fun keepaliveError(tag: String, msg: String, th: Throwable? = null) {
+        if (th != null) {
+            printStackTrace(tag, msg, th)
+        } else {
+            error(formatTaggedMessage(tag, msg))
+        }
+    }
+
     @JvmStatic
     fun record(msg: String, type: Int = 1) {
         val taggedMessage = extractTaggedModuleMessage(msg)

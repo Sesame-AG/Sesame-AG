@@ -16,6 +16,7 @@ import io.github.aoguai.sesameag.task.antSports.AntSports
 import io.github.aoguai.sesameag.task.antStall.AntStall
 import io.github.aoguai.sesameag.task.customTasks.ManualTaskModel
 import io.github.aoguai.sesameag.task.greenFinance.GreenFinance
+import io.github.aoguai.sesameag.task.guard.AlipayGuard
 import io.github.aoguai.sesameag.task.myBankWelfare.MyBankWelfare
 import io.github.aoguai.sesameag.task.reserve.Reserve
 import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
@@ -23,6 +24,7 @@ import io.github.aoguai.sesameag.task.youthPrivilege.YouthPrivilege
 object ModelOrder {
     private val array = arrayOf(
         BaseModel::class.java,       // 基础设置
+        AlipayGuard::class.java,     // 进程守护
         AntForest::class.java,       // 森林
         AntForestPatrol::class.java,  // 保护地巡护
         AntFarm::class.java,         // 庄园

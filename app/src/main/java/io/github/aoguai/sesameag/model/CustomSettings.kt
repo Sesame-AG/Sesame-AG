@@ -53,7 +53,8 @@ object CustomSettings {
             SimpleEntity("antSesameCredit", "芝麻信用"),
             SimpleEntity("EcoProtection", "生态保护"),
             SimpleEntity("greenFinance", "绿色经营"),
-            SimpleEntity("reserve", "保护地")
+            SimpleEntity("reserve", "保护地"),
+            SimpleEntity("alipayGuard", "进程守护")
         )
     }
 
@@ -173,6 +174,7 @@ object CustomSettings {
             taskInfo.contains("生态保护") || taskInfo.contains("EcoProtection") -> "EcoProtection"
             taskInfo.contains("绿色经营") || taskInfo.contains("greenFinance") -> "greenFinance"
             taskInfo.contains("保护地") || taskInfo.contains("reserve") -> "reserve"
+            taskInfo.contains("进程守护") || taskInfo.contains("AlipayGuard") || taskInfo.contains("alipayGuard") -> "alipayGuard"
             else -> null
         }
     }

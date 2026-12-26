@@ -68,6 +68,10 @@ class ScheduleReconcileReceiver : BroadcastReceiver() {
                         TAG,
                         "持久调度重排完成 due=${result.dueSchedules.size} rescheduled=${result.rescheduledCount} expired=${result.expiredCount}",
                     )
+                    // 进程守护的心跳闹钟在重启、改时间、换包后同样会失效；这里一并恢复，
+                    // 不再单独注册守护自己的开机广播入口。
+                    runCatching { io.github.aoguai.sesameag.guard.AlipayGuardScheduler.ensureScheduled(ctx) }
+                        .onFailure { Log.printStackTrace(TAG, "恢复进程守护调度失败", it) }
                 }
             } catch (_: TimeoutCancellationException) {
                 Log.record(

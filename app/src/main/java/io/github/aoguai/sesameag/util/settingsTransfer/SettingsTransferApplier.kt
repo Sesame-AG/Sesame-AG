@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.model.ConfigPortScope
 import io.github.aoguai.sesameag.model.CustomSettings
 import io.github.aoguai.sesameag.model.Model
 import io.github.aoguai.sesameag.model.modelFieldExt.BooleanModelField
+import io.github.aoguai.sesameag.task.guard.AlipayGuard
 import io.github.aoguai.sesameag.util.Files
 import io.github.aoguai.sesameag.util.JsonUtil
 import io.github.aoguai.sesameag.util.Log
@@ -42,6 +43,7 @@ object SettingsTransferApplier {
             if (resolved.canApplyPrivate) {
                 applyScopeSnapshot(ConfigPortScope.ACCOUNT_PRIVATE, resolved.privateConfig ?: ConfigTransferSnapshot())
             }
+            applyGuard(resolved.guard)
             if (userId != null && friendCenter != null) {
                 check(FriendRepository.save(userId, friendCenter)) { "保存好友中心失败" }
             }
@@ -100,6 +102,18 @@ object SettingsTransferApplier {
                 }
             }
         }
+    }
+
+    /** 回写备份中的进程守护字段；备份未携带该段时保持泛型快照结果。 */
+    private fun applyGuard(snapshot: GuardSettingsSnapshot?) {
+        if (snapshot == null) return
+        snapshot.enabled?.let { Model.getModel(AlipayGuard::class.java)?.enableField?.setObjectValue(it) }
+        snapshot.autoRestart?.let { AlipayGuard.autoRestartAfterDead.setObjectValue(it) }
+        snapshot.forceStopBeforeRestart?.let { AlipayGuard.forceStopBeforeRestart.setObjectValue(it) }
+        snapshot.checkIntervalSec?.let { AlipayGuard.checkIntervalSec.setObjectValue(it.coerceIn(10, 3600)) }
+        snapshot.periodicRestart?.let { AlipayGuard.periodicRestartEnabled.setObjectValue(it) }
+        snapshot.periodicRestartMinutes?.let { AlipayGuard.periodicRestartMinutes.setObjectValue(it.coerceIn(15, 1440)) }
+        snapshot.requireScreenOff?.let { AlipayGuard.requireScreenOff.setObjectValue(it) }
     }
 
     private fun applyScopeSnapshot(scope: ConfigPortScope, snapshot: ConfigTransferSnapshot) {

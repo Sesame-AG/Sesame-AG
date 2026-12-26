@@ -70,7 +70,8 @@ object SettingsTransferImporter {
             privateConfig = packageV1.privateConfig,
             privateCaches = packageV1.privateCaches,
             friendCenter = packageV1.friendCenter,
-            canApplyPrivate = canApplyPrivate
+            canApplyPrivate = canApplyPrivate,
+            guard = packageV1.guard
         )
     }
 
@@ -137,6 +138,9 @@ object SettingsTransferImporter {
             rootNode.path("friendCenter").isObject ||
                 rootNode.path("friendCenter").isNull
         ) { "新版交换包 friendCenter 结构无效" }
+        require(
+            !rootNode.has("guard") || rootNode.path("guard").isNull || rootNode.path("guard").isObject
+        ) { "新版交换包 guard 结构无效" }
     }
 
     private fun hasPrivatePayload(settingsPackage: SettingsTransferPackageV1): Boolean {

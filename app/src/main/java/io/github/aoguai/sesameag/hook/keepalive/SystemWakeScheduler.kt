@@ -223,37 +223,55 @@ object SystemWakeScheduler {
         }.onFailure { Log.printStackTrace(TAG, "取消旧物理闹钟失败", it) }
     }
 
-    suspend fun launchTargetNow(context: Context, schedule: PersistentSchedule): Boolean {
+    /**
+     * 拉起目标应用的唯一实现。
+     *
+     * 持久调度的「定向启动」与进程守护的「失活重启」共用同一份 am 命令构造与超时预算，
+     * 避免两处各写一套拉起逻辑后行为分叉。
+     */
+    suspend fun launchTargetApp(
+        context: Context,
+        extraArgs: List<String> = emptyList(),
+    ): Boolean {
         val component = runInterruptible {
             context.packageManager.getLaunchIntentForPackage(General.PACKAGE_NAME)
                 ?.resolveActivity(context.packageManager)
         } ?: return false
         if (component.packageName != General.PACKAGE_NAME) return false
         val userId = android.os.Process.myUserHandle().hashCode()
-        val command = listOf(
-            "/system/bin/am", "start", "--user", userId.toString(), "-n", component.flattenToString(),
-            "-a", Intent.ACTION_MAIN, "-f", Intent.FLAG_ACTIVITY_NEW_TASK.toString(),
-            "--es", EXTRA_SCHEDULE_ID, schedule.id,
-            "--ez", EXTRA_PERSISTENT_ALARM_LAUNCH, "true",
-            "--el", EXTRA_CONFIRMATION_AT, schedule.updatedAtMs.toString(),
-        ).joinToString(" ")
+        val command = (
+            listOf(
+                "/system/bin/am", "start", "--user", userId.toString(), "-n", component.flattenToString(),
+                "-a", Intent.ACTION_MAIN, "-f", Intent.FLAG_ACTIVITY_NEW_TASK.toString(),
+            ) + extraArgs
+            ).joinToString(" ")
         return try {
             // 五秒是拉起目标应用命令的等待上限，避免调度被卡住；命令提前返回就立即继续。
             withTimeoutOrNull(5_000L) {
-                val output = CommandUtil.executeCommand(context, command)
-                if (output == null) {
-                    Log.record(TAG, "定向启动请求失败[${schedule.name}]")
-                    false
-                } else {
-                    Log.record(TAG, "已请求定向启动，等待持久任务确认[${schedule.name}]")
-                    true
-                }
+                CommandUtil.executeCommand(context, command) != null
             } ?: false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.printStackTrace(TAG, "定向启动目标应用失败[${schedule.name}]", e)
+            Log.printStackTrace(TAG, "拉起目标应用失败", e)
             false
         }
+    }
+
+    suspend fun launchTargetNow(context: Context, schedule: PersistentSchedule): Boolean {
+        val launched = launchTargetApp(
+            context,
+            extraArgs = listOf(
+                "--es", EXTRA_SCHEDULE_ID, schedule.id,
+                "--ez", EXTRA_PERSISTENT_ALARM_LAUNCH, "true",
+                "--el", EXTRA_CONFIRMATION_AT, schedule.updatedAtMs.toString(),
+            ),
+        )
+        if (launched) {
+            Log.record(TAG, "已请求定向启动，等待持久任务确认[${schedule.name}]")
+        } else {
+            Log.record(TAG, "定向启动请求失败[${schedule.name}]")
+        }
+        return launched
     }
 }

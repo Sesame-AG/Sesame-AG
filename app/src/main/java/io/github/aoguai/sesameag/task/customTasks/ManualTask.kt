@@ -150,6 +150,10 @@ object ManualTask {
                             CustomTask.GREEN_FINANCE -> runModuleTask(GreenFinance::class.java)
                             CustomTask.MY_BANK_WELFARE -> runModuleTask(MyBankWelfare::class.java)
                             CustomTask.RESERVE -> runModuleTask(Reserve::class.java)
+                            CustomTask.GUARD -> Log.record(
+                                "进程守护",
+                                "🛡️ 进程守护不进入任务队列，已在模块端直接执行一次失活检查"
+                            )
                         }
                     } catch (e: CancellationException) {
                         Log.record("ManualTask", "⏹️ 手动任务 ${task.displayName} 已取消")
