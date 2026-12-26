@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -91,6 +92,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,9 +101,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -127,6 +133,7 @@ import io.github.aoguai.sesameag.ui.screen.components.DelayedLoadingIndicator
 import io.github.aoguai.sesameag.ui.screen.components.SettingsExitDraftDialog
 import io.github.aoguai.sesameag.ui.screen.components.SettingsSaveIconButton
 import io.github.aoguai.sesameag.ui.screen.components.TimeRuleEditor
+import io.github.aoguai.sesameag.ui.viewmodel.AccountGroupUiModel
 import io.github.aoguai.sesameag.ui.viewmodel.AccountModelUiModel
 import io.github.aoguai.sesameag.ui.viewmodel.AccountSettingsUiState
 import io.github.aoguai.sesameag.ui.viewmodel.AccountSettingsViewModel
@@ -188,12 +195,18 @@ fun AccountSettingsScreen(
     val state by accountViewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val modelListState = rememberLazyListState()
-    val modelFieldsState = rememberLazyListState()
+    // 详情转场时新旧模块可能同时显示；好友编辑返回时复用原模块的位置。
+    val modelFieldsStates = remember(userId) { mutableMapOf<String, LazyListState>() }
+    fun fieldsState(code: String) = modelFieldsStates.getOrPut(code) { LazyListState() }
 
     val modelBackStack = rememberNavBackStack(AccountModelListRoute)
     val listDetailStrategy = rememberListDetailSceneStrategy<NavKey>()
     val selectedModelCode = (modelBackStack.lastOrNull() as? AccountModelDetailRoute)?.modelCode
+    val configReady = !state.isLoading && state.loadError == null
     var menuExpanded by rememberSaveable(userId) { mutableStateOf(false) }
+    var moduleSearchOpen by rememberSaveable(userId, configReady) { mutableStateOf(false) }
+    var searchJumpField by remember(userId, configReady) { mutableStateOf<FieldKey?>(null) }
+    var searchJumpStamp by remember(userId) { mutableIntStateOf(0) }
     var activeDialog by rememberSaveable(userId) { mutableStateOf<AccountDialog?>(null) }
     var pendingExportMode by rememberSaveable(userId) { mutableStateOf(SettingsTransferExportMode.SHARE) }
     var selectionModelCode by rememberSaveable(userId) { mutableStateOf<String?>(null) }
@@ -206,18 +219,26 @@ fun AccountSettingsScreen(
 
     val selectionRequest = state.findField(selectionModelCode, selectionFieldCode)?.let(::selectionRequestFor)
     val activeFriendField = state.findField(friendModelCode, friendFieldCode)
-    val activeListState = if (selectedModelCode?.let(state::findModel) != null) {
-        modelFieldsState
-    } else {
-        modelListState
+    val activeModel = selectedModelCode?.let(state::findModel)
+    val activeListState = activeModel?.let { fieldsState(it.code) } ?: modelListState
+    // 只有切换模块或点击搜索结果才定位，详情重新进入组合时不回顶。
+    val jumpStamp = searchJumpStamp
+    LaunchedEffect(selectedModelCode, jumpStamp) {
+        if (jumpStamp != searchJumpStamp) return@LaunchedEffect
+        val target = searchJumpField
+        searchJumpField = null
+        if (activeModel == null) return@LaunchedEffect
+        if (target == null) {
+            activeListState.requestScrollToItem(0)
+        } else {
+            val index = activeModel.fields.indexOfFirst { it.key == target }
+            if (index >= 0) activeListState.requestScrollToItem(index + 1)
+        }
     }
     val isCompactWidth =
         !currentWindowAdaptiveInfoV2().windowSizeClass.isWidthAtLeastBreakpoint(
             WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND
         )
-    LaunchedEffect(selectedModelCode) {
-        modelFieldsState.scrollToItem(0)
-    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -248,6 +269,16 @@ fun AccountSettingsScreen(
             val result = accountViewModel.save(context)
             localMessage = result.exceptionOrNull()?.message
         }
+    }
+
+    fun openSearchResult(code: String, field: FieldKey? = null) {
+        moduleSearchOpen = false
+        searchJumpField = field
+        searchJumpStamp += 1
+        if (selectedModelCode == code) return
+        // 跨模块搜索不叠加详情页。
+        while (modelBackStack.size > 1) modelBackStack.removeLastOrNull()
+        modelBackStack.add(AccountModelDetailRoute(code))
     }
 
     fun requestBack() {
@@ -347,6 +378,16 @@ fun AccountSettingsScreen(
                         }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(
+                                text = { Text("搜索") },
+                                enabled = configReady,
+                                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    moduleSearchOpen = true
+                                },
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
                                 text = { Text("导入配置") },
                                 leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
                                 onClick = {
@@ -403,7 +444,7 @@ fun AccountSettingsScreen(
             )
         },
         floatingActionButton = {
-            if (!state.isLoading && state.loadError == null) {
+            if (configReady) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.End,
@@ -477,7 +518,7 @@ fun AccountSettingsScreen(
                                     ModelFields(
                                         model = selectedModel,
                                         state = state,
-                                        listState = modelFieldsState,
+                                        listState = fieldsState(route.modelCode),
                                         viewModel = accountViewModel,
                                         onOpenSelection = {
                                             selectionModelCode = it.field.key.modelCode
@@ -503,6 +544,16 @@ fun AccountSettingsScreen(
                 }
             }
         }
+    }
+
+    if (configReady && moduleSearchOpen) {
+        AccountSearchDialog(
+            groups = state.groups,
+            selectedModelCode = selectedModelCode,
+            onDismiss = { moduleSearchOpen = false },
+            onOpenModule = { openSearchResult(it) },
+            onOpenField = { openSearchResult(it.modelCode, it) },
+        )
     }
 
     selectionRequest?.let { request ->
@@ -709,6 +760,200 @@ private fun ModelList(
             }
         }
     }
+}
+
+/**
+ * 账号配置里的检索弹窗：既匹配大模块（名称 / 编号 / 分组），
+ * 也匹配模块内的具体功能项（功能名称、说明、所属模块）。
+ * 点模块结果进模块页；点功能结果进对应模块并滚动到该功能。
+ */
+@Composable
+private fun AccountSearchDialog(
+    groups: List<AccountGroupUiModel>,
+    selectedModelCode: String?,
+    onDismiss: () -> Unit,
+    onOpenModule: (String) -> Unit,
+    onOpenField: (FieldKey) -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val moduleHits = remember(groups) {
+        groups.flatMap { group -> group.models.map { AccountSearchHit.ModuleHit(group.name, it) } }
+    }
+    val fieldHits = remember(groups) {
+        groups.flatMap { group ->
+            group.models.flatMap { model ->
+                model.fields.map { AccountSearchHit.FieldHit(group.name, model, it) }
+            }
+        }
+    }
+    val keyword = query.trim()
+    val hits = remember(moduleHits, fieldHits, keyword) {
+        if (keyword.isEmpty()) {
+            // 空关键词只列大模块，避免一上来铺开全部功能项。
+            moduleHits
+        } else {
+            val tokens = keyword.split(' ', '\u3000').filter { it.isNotEmpty() }
+            fun matches(text: String) = tokens.all { text.contains(it, ignoreCase = true) }
+            val modules = moduleHits.filter { hit ->
+                matches("${hit.model.name} ${hit.model.code} ${hit.groupName}")
+            }
+            val fields = fieldHits.filter { hit ->
+                matches(
+                    "${hit.field.name} ${hit.field.desc} ${hit.model.name} " +
+                        "${hit.field.key.fieldCode} ${hit.groupName}"
+                )
+            }
+            modules + fields
+        }
+    }
+    val total = if (keyword.isEmpty()) moduleHits.size else moduleHits.size + fieldHits.size
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "搜索",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${hits.size}/$total",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                    placeholder = { Text("搜索模块或模块内的功能") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "清空")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                )
+                HorizontalDivider()
+                if (hits.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("没有匹配的结果", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(
+                        state = key(keyword) { rememberLazyListState() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                    ) {
+                        items(
+                            items = hits,
+                            key = { hit ->
+                                when (hit) {
+                                    is AccountSearchHit.ModuleHit -> "m:${hit.model.code}"
+                                    is AccountSearchHit.FieldHit ->
+                                        "f:${hit.field.key.modelCode}:${hit.field.key.fieldCode}"
+                                }
+                            },
+                        ) { hit ->
+                            when (hit) {
+                                is AccountSearchHit.ModuleHit -> ListItem(
+                                    supportingContent = {
+                                        Text(
+                                            text = "${hit.groupName} · ${hit.model.fields.size} 个功能",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    trailingContent = {
+                                        if (hit.model.code == selectedModelCode) {
+                                            Text("当前", color = MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            Text(
+                                                text = "模块",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.clickable { onOpenModule(hit.model.code) },
+                                ) {
+                                    Text(
+                                        text = hit.model.name,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                is AccountSearchHit.FieldHit -> ListItem(
+                                    supportingContent = {
+                                        Text(
+                                            text = "${hit.groupName} · ${hit.model.name}",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    trailingContent = {
+                                        Text(
+                                            text = "功能",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    modifier = Modifier.clickable { onOpenField(hit.field.key) },
+                                ) {
+                                    Text(
+                                        text = hit.field.name,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private sealed interface AccountSearchHit {
+    val groupName: String
+    val model: AccountModelUiModel
+
+    data class ModuleHit(
+        override val groupName: String,
+        override val model: AccountModelUiModel,
+    ) : AccountSearchHit
+
+    data class FieldHit(
+        override val groupName: String,
+        override val model: AccountModelUiModel,
+        val field: FieldEditorUiModel,
+    ) : AccountSearchHit
 }
 
 @Composable
