@@ -92,6 +92,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -194,15 +195,18 @@ fun AccountSettingsScreen(
     val state by accountViewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val modelListState = rememberLazyListState()
-    val modelFieldsState = rememberLazyListState()
+    // 详情转场时新旧模块可能同时显示；好友编辑返回时复用原模块的位置。
+    val modelFieldsStates = remember(userId) { mutableMapOf<String, LazyListState>() }
+    fun fieldsState(code: String) = modelFieldsStates.getOrPut(code) { LazyListState() }
 
     val modelBackStack = rememberNavBackStack(AccountModelListRoute)
     val listDetailStrategy = rememberListDetailSceneStrategy<NavKey>()
     val selectedModelCode = (modelBackStack.lastOrNull() as? AccountModelDetailRoute)?.modelCode
+    val configReady = !state.isLoading && state.loadError == null
     var menuExpanded by rememberSaveable(userId) { mutableStateOf(false) }
-    var moduleSearchOpen by rememberSaveable(userId) { mutableStateOf(false) }
-    var searchJumpField by remember { mutableStateOf<FieldKey?>(null) }
-    var searchJumpStamp by remember { mutableIntStateOf(0) }
+    var moduleSearchOpen by rememberSaveable(userId, configReady) { mutableStateOf(false) }
+    var searchJumpField by remember(userId, configReady) { mutableStateOf<FieldKey?>(null) }
+    var searchJumpStamp by remember(userId) { mutableIntStateOf(0) }
     var activeDialog by rememberSaveable(userId) { mutableStateOf<AccountDialog?>(null) }
     var pendingExportMode by rememberSaveable(userId) { mutableStateOf(SettingsTransferExportMode.SHARE) }
     var selectionModelCode by rememberSaveable(userId) { mutableStateOf<String?>(null) }
@@ -215,10 +219,21 @@ fun AccountSettingsScreen(
 
     val selectionRequest = state.findField(selectionModelCode, selectionFieldCode)?.let(::selectionRequestFor)
     val activeFriendField = state.findField(friendModelCode, friendFieldCode)
-    val activeListState = if (selectedModelCode?.let(state::findModel) != null) {
-        modelFieldsState
-    } else {
-        modelListState
+    val activeModel = selectedModelCode?.let(state::findModel)
+    val activeListState = activeModel?.let { fieldsState(it.code) } ?: modelListState
+    // 只有切换模块或点击搜索结果才定位，详情重新进入组合时不回顶。
+    val jumpStamp = searchJumpStamp
+    LaunchedEffect(selectedModelCode, jumpStamp) {
+        if (jumpStamp != searchJumpStamp) return@LaunchedEffect
+        val target = searchJumpField
+        searchJumpField = null
+        if (activeModel == null) return@LaunchedEffect
+        if (target == null) {
+            activeListState.requestScrollToItem(0)
+        } else {
+            val index = activeModel.fields.indexOfFirst { it.key == target }
+            if (index >= 0) activeListState.requestScrollToItem(index + 1)
+        }
     }
     val isCompactWidth =
         !currentWindowAdaptiveInfoV2().windowSizeClass.isWidthAtLeastBreakpoint(
@@ -254,6 +269,16 @@ fun AccountSettingsScreen(
             val result = accountViewModel.save(context)
             localMessage = result.exceptionOrNull()?.message
         }
+    }
+
+    fun openSearchResult(code: String, field: FieldKey? = null) {
+        moduleSearchOpen = false
+        searchJumpField = field
+        searchJumpStamp += 1
+        if (selectedModelCode == code) return
+        // 跨模块搜索不叠加详情页。
+        while (modelBackStack.size > 1) modelBackStack.removeLastOrNull()
+        modelBackStack.add(AccountModelDetailRoute(code))
     }
 
     fun requestBack() {
@@ -354,6 +379,7 @@ fun AccountSettingsScreen(
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             DropdownMenuItem(
                                 text = { Text("搜索") },
+                                enabled = configReady,
                                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -418,7 +444,7 @@ fun AccountSettingsScreen(
             )
         },
         floatingActionButton = {
-            if (!state.isLoading && state.loadError == null) {
+            if (configReady) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalAlignment = Alignment.End,
@@ -492,7 +518,7 @@ fun AccountSettingsScreen(
                                     ModelFields(
                                         model = selectedModel,
                                         state = state,
-                                        listState = modelFieldsState,
+                                        listState = fieldsState(route.modelCode),
                                         viewModel = accountViewModel,
                                         onOpenSelection = {
                                             selectionModelCode = it.field.key.modelCode
@@ -509,9 +535,6 @@ fun AccountSettingsScreen(
                                             activeDialog = AccountDialog.CLEAR_FIELD_TODAY_FLAGS
                                         },
                                         onMessage = { localMessage = it },
-                                        scrollTargetKey = searchJumpField,
-                                        scrollTargetStamp = searchJumpStamp,
-                                        onScrollTargetConsumed = { searchJumpField = null },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -523,25 +546,13 @@ fun AccountSettingsScreen(
         }
     }
 
-    if (moduleSearchOpen) {
+    if (configReady && moduleSearchOpen) {
         AccountSearchDialog(
             groups = state.groups,
             selectedModelCode = selectedModelCode,
             onDismiss = { moduleSearchOpen = false },
-            onOpenModule = { code ->
-                moduleSearchOpen = false
-                searchJumpField = null
-                // 先回到模块列表再进目标模块，避免在详情页里层层叠加返回栈。
-                while (modelBackStack.size > 1) modelBackStack.removeLastOrNull()
-                modelBackStack.add(AccountModelDetailRoute(code))
-            },
-            onOpenField = { key ->
-                moduleSearchOpen = false
-                searchJumpField = key
-                searchJumpStamp += 1
-                while (modelBackStack.size > 1) modelBackStack.removeLastOrNull()
-                modelBackStack.add(AccountModelDetailRoute(key.modelCode))
-            },
+            onOpenModule = { openSearchResult(it) },
+            onOpenField = { openSearchResult(it.modelCode, it) },
         )
     }
 
@@ -854,6 +865,7 @@ private fun AccountSearchDialog(
                     }
                 } else {
                     LazyColumn(
+                        state = key(keyword) { rememberLazyListState() },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false),
@@ -955,25 +967,9 @@ private fun ModelFields(
     onClearAudit: (FieldKey) -> Unit,
     onClearTodayFlags: (FieldKey) -> Unit,
     onMessage: (String) -> Unit,
-    scrollTargetKey: FieldKey?,
-    scrollTargetStamp: Int,
-    onScrollTargetConsumed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    // 从搜索跳进来时滚到目标功能，否则回到模块顶部；
-    // stamp 用于同一模块内连续搜索同一功能时也能重新触发。
-    LaunchedEffect(model.code, scrollTargetStamp) {
-        val index = scrollTargetKey?.let { target ->
-            model.fields.indexOfFirst { it.key == target }
-        } ?: -1
-        if (index >= 0) {
-            listState.scrollToItem(index + 1)
-            onScrollTargetConsumed()
-        } else {
-            listState.scrollToItem(0)
-        }
-    }
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
