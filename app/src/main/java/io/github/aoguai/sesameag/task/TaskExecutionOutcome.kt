@@ -1,7 +1,6 @@
 package io.github.aoguai.sesameag.task
 
 import android.os.SystemClock
-import io.github.aoguai.sesameag.task.common.DeferredReason
 import io.github.aoguai.sesameag.task.common.TaskFlowExecutionState
 import io.github.aoguai.sesameag.task.common.TaskFlowRunResult
 import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
@@ -18,7 +17,7 @@ enum class TaskExecutionOutcome {
     FAILED,
     SKIPPED,
     CANCELLED,
-    /** 有到期业务或已受理但结果未确认；后者不登记定时续接。 */
+    /** 存在明确到期时间的业务。 */
     DEFERRED,
 }
 
@@ -28,6 +27,8 @@ internal class TaskExecutionReport(
         ?: AccountSessionCoordinator.currentSession()?.let { AccountSessionIdentity(it.userId, it.sessionEpoch) }
         ?: AccountSessionIdentity("", 0L),
 ) {
+    // 主调度同轮的森林和合种共享限制；独立启动及持久子任务不继承。
+    var forestWritesRestricted = AtomicBoolean(false)
     var executionJob: Job? = current()?.executionJob
     @Volatile
     var startupStage: String = "等待任务协程启动"
@@ -89,10 +90,7 @@ internal class TaskExecutionReport(
     fun outcome(): TaskExecutionOutcome = when {
         hasException || flows.values.any { it.failureCount > 0 } -> TaskExecutionOutcome.FAILED
         flows.values.any { it.interrupted } -> TaskExecutionOutcome.CANCELLED
-        flows.values.any {
-            it.deferredUntil != null || DeferredReason.STATE_CONFIRMATION in it.deferredReasonCounts ||
-                DeferredReason.PREREQUISITE_PENDING in it.deferredReasonCounts
-        } -> TaskExecutionOutcome.DEFERRED
+        flows.values.any { it.deferredUntil != null } -> TaskExecutionOutcome.DEFERRED
         else -> TaskExecutionOutcome.SUCCESS
     }
 }

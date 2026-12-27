@@ -361,10 +361,7 @@ object EnergyRainCoroutine {
                 val initialize = candidate.taskStatus == "NOT_TRIGGER" && response.optBoolean("needInitTask", false)
                 val initKey = "init#${candidate.stageKey}"
                 if (initialize && (initKey in failedTasks || initKey in attemptedGameTaskKeys)) continue
-                // 一次未推进只约束当前阶段，不拦截后续领奖或新进度。
-                val unchangedKey = "${candidate.attemptKey}#${candidate.taskStatus}"
-                if (candidate.attemptKey in failedTasks || unchangedKey in failedTasks ||
-                    candidate.attemptKey in attemptedGameTaskKeys) continue
+                if (candidate.attemptKey in failedTasks || candidate.attemptKey in attemptedGameTaskKeys) continue
                 if (candidate.taskStatus !in ENERGY_RAIN_REWARD_READY_STATUSES &&
                     TaskBlacklist.isTaskInBlacklist(FOREST_TASK_BLACKLIST_MODULE, candidate.taskType)
                 ) {
@@ -395,24 +392,21 @@ object EnergyRainCoroutine {
                     randomDelay(800, 1500)
                 }
                 attemptedGameTaskKeys.add(candidate.attemptKey)
-                when (executeEnergyRainGameTask(candidate, home, gameTaskCloser)) {
+                when (val outcome = executeEnergyRainGameTask(candidate, home, gameTaskCloser)) {
                     EnergyRainGameExecutionResult.CONFIRMED_DONE,
                     EnergyRainGameExecutionResult.ALREADY_DONE -> return TaskResult.SUCCESS
                     EnergyRainGameExecutionResult.PROGRESSED -> return TaskResult.PROGRESSED
                     EnergyRainGameExecutionResult.STOPPED -> return TaskResult.UNKNOWN_FAILURE
-                    EnergyRainGameExecutionResult.NO_PROGRESS -> {
-                        result = TaskResult.UNKNOWN_FAILURE
-                        TaskBlacklist.addToBlacklist(FOREST_TASK_BLACKLIST_MODULE, unchangedKey, candidate.taskTitle)
-                        Log.error(TAG, "能量雨任务[${candidate.taskTitle}][${candidate.taskType}]状态与机会均未推进，今日停止当前阶段")
-                    }
                     EnergyRainGameExecutionResult.RETRYABLE_FAILED -> {
                         if (result == TaskResult.NOT_FOUND) result = TaskResult.RETRY_LATER
                         Log.error(TAG, "能量雨任务[${candidate.taskTitle}][${candidate.taskType}]暂时失败，本轮不再提交")
                     }
+                    EnergyRainGameExecutionResult.NO_PROGRESS,
                     EnergyRainGameExecutionResult.NON_RETRYABLE_FAILED -> {
                         result = TaskResult.UNKNOWN_FAILURE
                         TaskBlacklist.addToBlacklist(FOREST_TASK_BLACKLIST_MODULE, candidate.attemptKey, candidate.taskTitle)
-                        Log.error(TAG, "能量雨任务[${candidate.taskTitle}][${candidate.taskType}]当日停止当前动作，继续其他独立候选")
+                        val reason = if (outcome == EnergyRainGameExecutionResult.NO_PROGRESS) "状态与机会均未推进" else "不可重试"
+                        Log.error(TAG, "能量雨任务[${candidate.taskTitle}][${candidate.taskType}]$reason，今日停止当前阶段")
                     }
                     EnergyRainGameExecutionResult.UNKNOWN_FAILURE -> {
                         result = TaskResult.UNKNOWN_FAILURE
@@ -810,7 +804,7 @@ object EnergyRainCoroutine {
         if (sameTask == null) return EnergyRainGameExecutionResult.UNKNOWN_FAILURE
         if (hasEnergyRainTaskProgressed(candidate, sameTask)) return EnergyRainGameExecutionResult.PROGRESSED
 
-        // 缺省的 0 不是进度，只有两次都明确无机会且同阶段未变才能按日止损。
+        // 缺省的 0 不是进度，只有两次都明确无机会且同阶段未变才能判定本轮没有进展。
         if (home.optBoolean("canPlayToday", true) || latestHome.optBoolean("canPlayToday", true) ||
             candidates.size != list.length() || sameTask.taskStatus != candidate.taskStatus ||
             sameTask.stageKey != candidate.stageKey
