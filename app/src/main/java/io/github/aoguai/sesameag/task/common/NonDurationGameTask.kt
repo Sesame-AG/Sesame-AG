@@ -100,10 +100,10 @@ object NonDurationGameTask {
             .mapNotNull { task -> GameCenterPlayRpcCall.nonDurationAction(task, game.appId)?.let { task to it } }
             .filter { (task, action) -> actions.isEmpty() || action.first in actions &&
                 (task.optString("taskId") in requestedTaskIds || componentContract && action.first !in countedActions) }
-        val grouped = matching.groupBy { it.second.first }
-        for ((action, entries) in grouped) {
-            val selected = entries.filter { it.first.optString("taskId") in requestedTaskIds }
-                .ifEmpty { entries }
+        // 有原任务的精确匹配时，不能再把同款游戏的其他任务一起算入。
+        val exact = matching.filter { it.first.optString("taskId") in requestedTaskIds }
+        val grouped = exact.ifEmpty { matching }.groupBy { it.second.first }
+        for ((action, selected) in grouped) {
             if (componentContract || selected.any { it.first.optString("taskId") in requestedTaskIds }) {
                 actions[action] = if (selected.any { it.second.second < 0 }) -1 else selected.maxOf { it.second.second }
                 componentTasks[action] = selected.map { it.first.optString("taskId") }.toSet()

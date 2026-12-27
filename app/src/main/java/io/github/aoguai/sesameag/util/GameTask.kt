@@ -366,7 +366,7 @@ class GameTask private constructor(
                 listOf("cyqhcr_game_renyifuben_every_1")),
             GameTask("指尖王国", "2060170000377298", "", "",
                 "", "0.2.2609031704.54", "h5i13yx",
-                mapOf("appKey" to "10002", "loginUrl" to "https://h5i.13yx.com/mini/user/login", "submitUrl" to "https://h5i.13yx.com/mini/data/taskReport", "loginMethod" to "POST", "submitMethod" to "POST"),
+                mapOf("appKey" to "10002", "loginUrl" to "https://h5i.13yx.com/mini/user/login", "submitUrl" to "https://h5i.13yx.com/mini/data/taskReport", "loginMethod" to "POST", "submitMethod" to "POST", "taskType" to "2", "taskData" to "1"),
                 listOf("3", "2")),
             GameTask("货柜消消消", "2021004134649102", "", "hgxxx_game_game_pass_every_1",
                 "", "0.2.2509031342.19", "igame58",
@@ -438,7 +438,7 @@ class GameTask private constructor(
                 listOf("fxxcz_game_pass_every_1")),
             GameTask("农场水滴排序", "2021004167642405", "", "ncspx_game_pass_every_1",
                 "", "0.2.2507111655.8", "tgpax",
-                mapOf("loginUrl" to "https://zfbvip.tgpax.cn/game/v3/token_api/token/alipay", "submitUrl" to "https://zfbvip.tgpax.cn/game/v3/alipay_api/increment_game_action", "loginMethod" to "POST", "submitMethod" to "POST"),
+                mapOf("loginUrl" to "https://zfbvip.tgpax.cn/game/v3/token_api/token/alipay", "submitUrl" to "https://zfbvip.tgpax.cn/game/v3/alipay_api/increment_game_action", "loginMethod" to "POST", "submitMethod" to "POST", "sdkVersion" to "1.2.0", "scene" to "zfb_nc"),
                 listOf("ncspx_game_pass_every_1")),
             GameTask("疯狂爱消除", "2060170000366791", "", "fkaxc_game_hecheng_every_10",
                 "", "0.2.2512011739.5", "landintheair",
@@ -470,7 +470,7 @@ class GameTask private constructor(
                 listOf("mgss_game_shengji_every_1")),
             GameTask("农场火柴人", "2021004184670590", "", "nchcr_game_pass_every_1",
                 "", "0.2.2504281703.57", "zuiqiangyingyu",
-                mapOf("loginUrl" to "https://game.zuiqiangyingyu.net/common/alipay/login", "submitUrl" to "https://game.zuiqiangyingyu.net/common/alipay/gameActionSubmit", "loginMethod" to "GET", "submitMethod" to "GET"),
+                mapOf("loginUrl" to "https://game.zuiqiangyingyu.net/common/alipay/login", "submitUrl" to "https://game.zuiqiangyingyu.net/common/alipay/gameActionSubmit", "loginMethod" to "GET", "submitMethod" to "GET", "appName" to "nchcrzfb"),
                 listOf("nchcr_game_pass_every_1")),
             GameTask("打螺丝大师", "2021004148695291", "", "dlsds_game_pass_every_1",
                 "", "0.2.2511181728.34", "flysheeep",
@@ -482,7 +482,7 @@ class GameTask private constructor(
                 listOf("zlgz_game_pass_every_1")),
             GameTask("小鸡料理王", "2021004157677654", "", "xjllw_game_hecheng_every_10",
                 "", "0.2.2608071935.8", "moxigame",
-                mapOf("loginUrl" to "https://txy-xj.moxigame.cn/cookking-b/api/role/login", "submitUrl" to "https://txy-xj.moxigame.cn/cookking-b/api/alipay/redirect", "loginMethod" to "POST", "submitMethod" to "POST"),
+                mapOf("loginUrl" to "https://txy-xj.moxigame.cn/cookking-b/api/role/login", "submitUrl" to "https://txy-xj.moxigame.cn/cookking-b/api/alipay/redirect", "loginMethod" to "POST", "submitMethod" to "POST", "targetServer" to "onlineB", "clientVersion" to "1.3.54"),
                 listOf("xjllw_game_hecheng_every_10")),
             GameTask("女孩与海", "2021004171692313", "", "",
                 "", "0.2.2507232209.2", "nhyhtaobao",
@@ -502,7 +502,7 @@ class GameTask private constructor(
                 listOf("wyxxy_game_jianzao_every_1")),
             GameTask("果园消螺丝", "2021006118661999", "", "gyxls_game_xiaochu_every_5",
                 "", "0.2.2603041819.11", "server8haligame",
-                mapOf("loginUrl" to "https://server8.haligame.com:39100/zfb_getopenid", "submitUrl" to "https://server8.haligame.com:39101/zfb/sendevent", "loginMethod" to "POST", "submitMethod" to "POST"),
+                mapOf("loginUrl" to "https://server8.haligame.com:39100/zfb_getopenid", "submitUrl" to "https://server8.haligame.com:39101/zfb/sendevent", "loginMethod" to "POST", "submitMethod" to "POST", "gameName" to "gyxls"),
                 listOf("gyxls_game_xiaochu_every_5")),
             GameTask("动物叠高高", "2021005112624997", "", "dwdgg_game_hecheng_every_1",
                 "", "0.2.2603122222.47", "modyoo",
@@ -514,7 +514,7 @@ class GameTask private constructor(
                 listOf("slgzjh_game_hecheng_every_10")),
             GameTask("消消小能手", "2021005100698187", "", "xxxns_game_pass_every_1",
                 "", "0.2.2512241437.43", "yigomob",
-                mapOf("loginUrl" to "https://bi-api.yigomob.com/api/v1/dygame/aliLogin", "submitUrl" to "https://bi-api.yigomob.com/api/v1/dygame/event", "loginMethod" to "POST_FORM", "submitMethod" to "POST_FORM"),
+                mapOf("appKey" to "40059bd68d2311f0ba46525400c7192f", "loginUrl" to "https://bi-api.yigomob.com/api/v1/dygame/aliLogin", "submitUrl" to "https://bi-api.yigomob.com/api/v1/dygame/event", "loginMethod" to "POST_FORM", "submitMethod" to "POST_FORM"),
                 listOf("xxxns_game_pass_every_1")),
             GameTask("合不过我吧", "2021005112626489", "", "",
                 "", "0.2.2607011748.44", "mmhygame",
@@ -562,7 +562,7 @@ class GameTask private constructor(
                 listOf("ylgyncb_match_every_10")),
             GameTask("密室出逃", "2021005190608132", "", "msct_game_pass_every_1",
                 "", "0.2.2511141651.44", "maoyumeng",
-                mapOf("loginUrl" to "https://www.maoyumeng.club/api/interface/open/getIdKey", "submitUrl" to "https://www.maoyumeng.club/api/interface/alipay/incrementGameAction", "loginMethod" to "GET", "submitMethod" to "POST"),
+                mapOf("signPrefix" to "iherfeyfuaSf", "signKey" to "werfibneopjoikhdufaojf", "loginUrl" to "https://www.maoyumeng.club/api/interface/open/getIdKey", "submitUrl" to "https://www.maoyumeng.club/api/interface/alipay/incrementGameAction", "loginMethod" to "GET", "submitMethod" to "POST"),
                 listOf("msct_game_pass_every_1")),
             GameTask("抓大鹅", "2060170000400026", "", "zde_game_xiaochu_every_15",
                 "", "0.2.2610231342.51", "",
@@ -710,8 +710,8 @@ class GameTask private constructor(
         reportCount: Int? = null,
     ): GameTaskReportResult {
         val emitLog = logger ?: ::logTask
+        // 厂商动作上报按目标次数提交；仅登录的厂商保持一次，避免把登录当作动作完成。
         val loginOnly = sdk == "tuyoo" || sdk == "yxmys"
-        // 未知次数只提交一次，由所属业务在本轮确认结果。
         val reportLimit = (reportCount ?: 1).let { if (loginOnly) minOf(it, 1) else it }
         if (reportLimit <= 0) return GameTaskReportResult(0, 0, 0)
         if (actionFinishChannel.isBlank() || actionCode.isBlank()) {

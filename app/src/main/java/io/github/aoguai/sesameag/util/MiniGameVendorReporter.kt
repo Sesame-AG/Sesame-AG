@@ -230,6 +230,15 @@ object MiniGameVendorReporter {
                 "jingyou" -> ({ authCode, headers -> reportJingyou(meta, appId, action, authCode, headers) })
                 "askb48" -> ({ authCode, headers -> reportAskb48(meta, appId, action, authCode, headers) })
                 "xwz" -> ({ authCode, headers -> reportXwz(meta, appId, action, authCode, headers) })
+                "yigomob" -> ({ authCode, headers -> reportYigomob(meta, appId, action, authCode, headers) })
+                "moyangmoyang" -> ({ _, headers -> reportMoyangmoyang(meta, appId, action, headers) })
+                "landintheair" -> ({ authCode, headers -> reportLandintheair(meta, appId, action, authCode, headers) })
+                "maoyumeng" -> ({ authCode, headers -> reportMaoyumeng(meta, appId, action, authCode, headers) })
+                "tgpax" -> ({ authCode, headers -> reportTgpax(meta, appId, action, authCode, headers) })
+                "h5i13yx" -> ({ authCode, headers -> reportH5i13yx(meta, appId, action, authCode, headers) })
+                "server8haligame" -> ({ authCode, headers -> reportServer8Haligame(meta, appId, action, authCode, headers) })
+                "zuiqiangyingyu" -> ({ authCode, headers -> reportZuiqiangyingyu(meta, appId, action, authCode, headers) })
+                "moxigame" -> ({ authCode, headers -> reportMoxigameCookking(meta, appId, action, authCode, headers) })
                 "tuyoo" -> ({ authCode, headers -> loginTuyoo(meta, appId, authCode, headers) })
                 "yxmys" -> ({ authCode, headers -> loginYxmys(meta, appId, authCode, headers) })
                 "shryou" -> ({ _, headers -> reportShryou(meta, appId, action, gameSession, headers) })
@@ -238,10 +247,11 @@ object MiniGameVendorReporter {
                     code = TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE.name, stopCurrentRound = false, writeStarted = false,
                 )
             }
-            val authCode = if (game.sdk == "yyxxgame" || game.sdk == "shryou" || hasIdentity) ""
+            val noAuthCode = game.sdk in setOf("yyxxgame", "shryou", "moyangmoyang")
+            val authCode = if (noAuthCode || hasIdentity) ""
                 else AuthCodeHelper.getAuthCode(appId).orEmpty()
             state.requireCurrent()
-            if (game.sdk != "yyxxgame" && game.sdk != "shryou" && !hasIdentity && authCode.isEmpty()) {
+            if (!noAuthCode && !hasIdentity && authCode.isEmpty()) {
                 state.stopped = true
                 return state.result(false, "厂商登录失败：授权码为空")
             }
@@ -462,6 +472,278 @@ object MiniGameVendorReporter {
         val resp = post("$hnycBase/channel/index/yxtMethod/reportaction/$segments", reportBody, formHeaders)
         val ok = JSONObject(resp).optString("errorCode") == "0"
         Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}" + if (ok) "" else "，响应=$resp")
+        return ok
+    }
+
+    /** yigomob（消消小能手）：aliLogin 表单换 open_id → event 表单上报 incrementgameaction。 */
+    private fun reportYigomob(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val appKey = param(appId, "appKey")
+        if (appKey.isEmpty()) return false
+        val loginUrl = tableUrl(appId, "login", 0, "https://bi-api.yigomob.com/api/v1/dygame/aliLogin")
+        val submitUrl = tableUrl(appId, "submit", 0, "https://bi-api.yigomob.com/api/v1/dygame/event")
+        val login = linkedMapOf("appid" to appId, "code" to authCode, "appkey" to appKey)
+        val loginResp = postForm(loginUrl, login, headers)
+        val openId = findString(loginResp, "open_id", "openid")
+        if (openId.isEmpty() || !loginResp.contains("\"code\":200")) {
+            Log.debug("游戏任务⏭️[${meta.name}]#yigomob 登录失败，响应=$loginResp")
+            return false
+        }
+        val appVersion = alipayVersion()
+        val now = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
+        val eventParam = JSONObject().put("appid", appId).put("action_code", action).put("action_finish_channel", meta.channel)
+        val report = linkedMapOf(
+            "app_channel" to "alipay", "app_init_channel" to "alipay", "app_version" to appVersion,
+            "appkey" to appKey, "clickid" to "", "device_model" to Build.MODEL, "uuid" to UUID.randomUUID().toString(),
+            "event_id" to "incrementgameaction", "network_type" to "5G", "openid" to openId, "projectid" to "",
+            "event_param" to eventParam.toString(), "event_time" to now, "install_time" to now,
+            "os_type" to "Android", "os_version" to Build.VERSION.RELEASE, "promotionid" to "", "sdk_version" to appVersion,
+        )
+        REQUEST.get()!!.reporting = true
+        val resp = postForm(submitUrl, report, headers)
+        val ok = resp.contains("\"code\":200")
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    /** moyangmoyang（森林改造计划）：无登录接口，直接以当前支付宝 UID 作为 open_id 表单上报。 */
+    private fun reportMoyangmoyang(meta: Meta, appId: String, action: String, headers: Map<String, String>): Boolean {
+        val uid = UserMap.currentUid ?: return false
+        if (uid.isEmpty()) return false
+        val submitUrl = tableUrl(appId, "submit", 0, "https://slgz-ali.moyangmoyang.com/alipay/reportData.php")
+        val report = linkedMapOf("open_id" to uid, "action_code" to action, "action_finish_channel" to meta.channel)
+        REQUEST.get()!!.reporting = true
+        val resp = postForm(submitUrl, report, headers)
+        val lower = resp.lowercase(Locale.ROOT)
+        val ok = !lower.contains("error") && !lower.contains("exception") && !lower.contains("fail") && !lower.contains("失败")
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    /** landintheair（疯狂爱消除/会员爱解压）：openid/zfb 换 openId → alipay/gameaction 上报。 */
+    private fun reportLandintheair(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val loginUrl = tableUrl(appId, "login", 0, "https://service.landintheair.com/game/api/openid/zfb")
+        val submitUrl = tableUrl(appId, "submit", 0, "https://service.landintheair.com/game/api/alipay/gameaction")
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json; charset=utf-8"
+        var loginResp = ""
+        var openId = ""
+        val login = JSONObject().put("appId", appId).put("code", authCode)
+        try {
+            loginResp = post(loginUrl, login.toString(), jsonHeaders)
+            openId = findString(loginResp, "openId", "open_id", "openid")
+        } catch (_: Exception) {
+        }
+        if (openId.isEmpty()) {
+            val sep = if (loginUrl.contains("?")) "&" else "?"
+            try {
+                loginResp = request("GET", loginUrl + sep + "appId=" + URLEncoder.encode(appId, "UTF-8") +
+                    "&code=" + URLEncoder.encode(authCode, "UTF-8"), "", jsonHeaders)
+                openId = findString(loginResp, "openId", "open_id", "openid")
+            } catch (_: Exception) {
+            }
+        }
+        if (openId.isEmpty()) {
+            Log.debug("游戏任务⏭️[${meta.name}]#landintheair 登录未取到 openId，响应=$loginResp")
+            return false
+        }
+        val report = JSONObject().put("actionCode", action).put("actionChannel", meta.channel)
+            .put("appId", appId).put("openId", openId)
+        REQUEST.get()!!.reporting = true
+        val resp = post(submitUrl, report.toString(), jsonHeaders)
+        val ok = resp.contains("\"errCode\":0") && resp.contains("\"code\":\"10000\"")
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    /** maoyumeng（密室出逃）：getIdKey 换 open_id → incrementGameAction，请求头 timestamp + sign。 */
+    private fun reportMaoyumeng(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val prefix = param(appId, "signPrefix")
+        val key = param(appId, "signKey")
+        if (prefix.isEmpty() || key.isEmpty()) return false
+        val loginUrl = tableUrl(appId, "login", 0, "https://www.maoyumeng.club/api/interface/open/getIdKey")
+        val submitUrl = tableUrl(appId, "submit", 0, "https://www.maoyumeng.club/api/interface/alipay/incrementGameAction")
+        val ts = System.currentTimeMillis().toString()
+        val loginHeaders = LinkedHashMap(headers)
+        loginHeaders["content-type"] = "application/json; charset=utf-8"
+        loginHeaders["timestamp"] = ts
+        loginHeaders["sign"] = sha1(prefix + appId + authCode + key + ts)
+        val login = JSONObject().put("type", appId).put("code", authCode)
+        var loginResp = ""
+        var openId = ""
+        try {
+            loginResp = post(loginUrl, login.toString(), loginHeaders)
+            openId = maoyumengOpenId(loginResp)
+        } catch (_: Exception) {
+        }
+        if (openId.isEmpty()) {
+            val sep = if (loginUrl.contains("?")) "&" else "?"
+            try {
+                loginResp = request("GET", loginUrl + sep + "type=" + URLEncoder.encode(appId, "UTF-8") +
+                    "&code=" + URLEncoder.encode(authCode, "UTF-8"), "", loginHeaders)
+                openId = maoyumengOpenId(loginResp)
+            } catch (_: Exception) {
+            }
+        }
+        if (openId.isEmpty()) {
+            Log.debug("游戏任务⏭️[${meta.name}]#maoyumeng 登录未取到 open_id，响应=$loginResp")
+            return false
+        }
+        val submitTs = System.currentTimeMillis().toString()
+        val submitHeaders = LinkedHashMap(headers)
+        submitHeaders["content-type"] = "application/json; charset=utf-8"
+        submitHeaders["timestamp"] = submitTs
+        submitHeaders["sign"] = sha1(prefix + action + meta.channel + openId + key + submitTs)
+        val report = JSONObject().put("actionCode", action).put("actionFinishChannel", meta.channel).put("openId", openId)
+        REQUEST.get()!!.reporting = true
+        val resp = post(submitUrl, report.toString(), submitHeaders)
+        val ok = resp.contains("\"code\":\"10000\"")
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    private fun maoyumengOpenId(resp: String): String {
+        try {
+            val data = JSONObject(resp).optString("data")
+            if (data.isNotEmpty()) {
+                val token = JSONObject(data).optJSONObject("alipay_system_oauth_token_response")
+                val openId = token?.optString("open_id").orEmpty()
+                if (openId.isNotEmpty()) return openId
+            }
+        } catch (_: Exception) {
+        }
+        return findString(resp, "open_id")
+    }
+
+    /** tgpax（农场水滴排序）：token_api 取令牌 → login_api 登录 → alipay_api 上报动作。 */
+    private fun reportTgpax(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json; charset=utf-8"
+        val tokenUrl = param(appId, "loginUrl").ifEmpty { "https://zfbvip.tgpax.cn/game/v3/token_api/token/alipay" }
+        val tokenResp = JSONObject(post(tokenUrl,
+            JSONObject().put("appid", appId).put("code", authCode)
+                .put("version", param(appId, "sdkVersion").ifEmpty { "1.2.0" }).toString(), jsonHeaders))
+        val token = tokenResp.optString("token")
+        if (tokenResp.optString("status") != "ok" || token.isEmpty()) {
+            Log.debug("游戏任务⏭️[${meta.name}]#tgpax 登录未取到令牌，响应=$tokenResp")
+            return false
+        }
+        val authHeaders = LinkedHashMap(jsonHeaders).apply { put("authorization", token) }
+        val loginUrl = param(appId, "roleLoginUrl").ifEmpty { tokenUrl.replace("/token_api/token/alipay", "/login_api/login") }
+        val loginResp = JSONObject(post(loginUrl,
+            JSONObject().put("scene", param(appId, "scene").ifEmpty { "zfb_nc" }).toString(), authHeaders))
+        if (loginResp.optString("status") != "ok") return false
+        REQUEST.get()!!.reporting = true
+        val response = JSONObject(post(param(appId, "submitUrl"),
+            JSONObject().put("action_code", action).put("action_finish_channel", meta.channel).toString(), authHeaders))
+        val submitted = response.optJSONObject("data")?.optString("code").orEmpty()
+        val ok = response.optString("status") == "ok" && (submitted.isEmpty() || submitted == "10000")
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    /** h5i13yx（指尖王国）：user/login 换 user_token → data/taskReport 上报任务。 */
+    private fun reportH5i13yx(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json; charset=utf-8"
+        val appKeyValue = meta.appKey.ifEmpty { "10002" }
+        val appKey = appKeyValue.toIntOrNull() ?: appKeyValue
+        val extra = JSONObject().put("android_sdk_level", "zfb").put("device_id", "")
+            .put("device_name", Build.MODEL).put("imei", "").put("ip_addr", "")
+            .put("os", "android").put("android_version", Build.VERSION.RELEASE).toString()
+        val login = JSONObject(post(param(appId, "loginUrl"),
+            JSONObject().put("code", authCode).put("appkey", appKey).put("extra_data", extra).toString(), jsonHeaders))
+        val content = login.optJSONObject("content")
+        val userId = content?.optString("user_id").orEmpty()
+        val openId = content?.optString("open_id").orEmpty()
+        val userToken = content?.optString("accessToken").orEmpty()
+        if (login.optInt("ret", -1) != 1 || userId.isEmpty() || openId.isEmpty() || userToken.isEmpty()) {
+            Log.debug("游戏任务⏭️[${meta.name}]#h5i13yx 登录失败，响应=$login")
+            return false
+        }
+        REQUEST.get()!!.reporting = true
+        val report = JSONObject().put("appkey", appKey).put("user_id", userId).put("open_id", openId)
+            .put("user_token", userToken)
+            .put("task_type", param(appId, "taskType").ifEmpty { "2" }.toIntOrNull() ?: 2)
+            .put("task_data", param(appId, "taskData").ifEmpty { "1" })
+            .put("action_finish_channel", meta.channel)
+        val response = JSONObject(post(param(appId, "submitUrl"), report.toString(), jsonHeaders))
+        val ok = response.optInt("ret", -1) == 1
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    /** server8haligame（果园消螺丝）：zfb_getopenid 换 open_id → zfb/sendevent 上报。 */
+    private fun reportServer8Haligame(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json; charset=utf-8"
+        val gameName = param(appId, "gameName").ifEmpty { "gyxls" }
+        val login = JSONObject(post(param(appId, "loginUrl"),
+            JSONObject().put("code", authCode).put("game_name", gameName).toString(), jsonHeaders))
+        val openId = login.optJSONObject("alipay_system_oauth_token_response")?.optString("open_id").orEmpty()
+        if (openId.isEmpty()) {
+            Log.debug("游戏任务⏭️[${meta.name}]#server8haligame 登录未取到 open_id，响应=$login")
+            return false
+        }
+        REQUEST.get()!!.reporting = true
+        val report = JSONObject().put("open_id", openId).put("event_id", action)
+            .put("event_finish_channel", meta.channel).put("game_name", gameName)
+        val response = JSONObject(post(param(appId, "submitUrl"), report.toString(), jsonHeaders))
+        val ok = response.optString("code") == "10000"
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    /** zuiqiangyingyu（农场火柴人）：GET 登录换 user_id → GET gameActionSubmit 上报。 */
+    private fun reportZuiqiangyingyu(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val appName = param(appId, "appName").ifEmpty { "nchcrzfb" }
+        val loginUrl = param(appId, "loginUrl") + "?app_name=" + URLEncoder.encode(appName, "UTF-8") +
+            "&authorization_code=" + URLEncoder.encode(authCode, "UTF-8") + "&scope=auth_base&"
+        val login = JSONObject(request("GET", loginUrl, "", headers))
+        val token = login.optJSONObject("data")?.optJSONObject("alipay_system_oauth_token_response")
+        val userId = token?.optString("user_id").orEmpty().ifEmpty { token?.optString("alipay_user_id").orEmpty() }
+        if (login.optInt("code", -1) != 0 || userId.isEmpty()) {
+            Log.debug("游戏任务⏭️[${meta.name}]#zuiqiangyingyu 登录失败，响应=$login")
+            return false
+        }
+        REQUEST.get()!!.reporting = true
+        val timestamp = String.format(Locale.US, "%.3f", System.currentTimeMillis() / 1000.0)
+        val submitUrl = param(appId, "submitUrl") + "?app_name=" + URLEncoder.encode(appName, "UTF-8") +
+            "&alipay_user_id=" + URLEncoder.encode(userId, "UTF-8") +
+            "&action_code=" + URLEncoder.encode(action, "UTF-8") +
+            "&channel=" + URLEncoder.encode(meta.channel, "UTF-8") +
+            "&timestamp=" + timestamp + "&"
+        val response = JSONObject(request("GET", submitUrl, "", headers))
+        val ok = response.optInt("code", -1) == 0 && response.optString("data") == "success"
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
+        return ok
+    }
+
+    /** moxigame（小鸡料理王）：cookking-b role/login 取 token → alipay/redirect 上报动作。 */
+    private fun reportMoxigameCookking(meta: Meta, appId: String, action: String, authCode: String, headers: Map<String, String>): Boolean {
+        val jsonHeaders = LinkedHashMap(headers)
+        jsonHeaders["content-type"] = "application/json; charset=utf-8"
+        val targetServer = param(appId, "targetServer").ifEmpty { "onlineB" }
+        val clientVersion = param(appId, "clientVersion").ifEmpty { "1.3.54" }
+        val login = JSONObject(post(param(appId, "loginUrl"),
+            JSONObject().put("authCode", authCode).put("entranceTags", meta.channel).put("isMiniApp", false)
+                .put("reqIdx", 1).put("targetServer", targetServer).put("clientVersion", clientVersion)
+                .put("serverTime", System.currentTimeMillis()).toString(), jsonHeaders))
+        val inner = login.optJSONObject("data")
+        val payload = inner?.optJSONObject("data")
+        val token = payload?.optString("token").orEmpty()
+        val gameId = payload?.optString("gameId").orEmpty().ifEmpty { UserMap.currentUid.orEmpty() }
+        if (!login.optBoolean("success") || inner?.optInt("code", -1) != 200 || token.isEmpty() || gameId.isEmpty()) {
+            Log.debug("游戏任务⏭️[${meta.name}]#moxigame 登录失败，响应=$login")
+            return false
+        }
+        REQUEST.get()!!.reporting = true
+        val report = JSONObject().put("actionCode", action).put("finishChannel", meta.channel)
+            .put("reqIdx", 2).put("token", token).put("gameId", gameId)
+            .put("targetServer", targetServer).put("clientVersion", clientVersion)
+            .put("serverTime", System.currentTimeMillis())
+        val response = JSONObject(post(param(appId, "submitUrl"), report.toString(), jsonHeaders))
+        val ok = response.optBoolean("success") && response.optJSONObject("data")?.optInt("code", -1) == 200
+        Log.debug("游戏任务🎮厂商上报[${meta.name}]#$action 结果=${if (ok) "成功" else "失败"}")
         return ok
     }
 
