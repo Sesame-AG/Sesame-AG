@@ -692,12 +692,12 @@ internal object GoldenBeanTreasureSupport {
             for (i in 0 until items.length()) {
                 val spu = items.getJSONObject(i)
                 val spuId = spu.getString("spuId")
-                require(spuId.isNotBlank()) { "金豆商城商品缺少 spuId" }
-                val skus = spu.optJSONArray("skuModelList") ?: JSONArray()
+                require(!spu.isNull("spuId") && spuId.isNotBlank()) { "金豆商城商品缺少 spuId" }
+                val skus = spu.optJSONArray("skuModelList") ?: error("金豆商城规格列表缺失 商品=$spuId")
                 if (skus.length() == 0 && seenItems.add(spuId)) added++
                 for (j in 0 until skus.length()) {
                     val sku = skus.getJSONObject(j)
-                    require(sku.optString("skuId").isNotBlank()) { "金豆商城规格缺少 skuId:$sku" }
+                    require(!sku.isNull("skuId") && sku.optString("skuId").isNotBlank()) { "金豆商城规格缺少 skuId 商品=$spuId" }
                     val item = mallExchangeItem(spu, sku)
                     if (seenItems.add(item.id)) added++
                     rows[item.id] = item.toOptionRow()
@@ -727,7 +727,8 @@ internal object GoldenBeanTreasureSupport {
             cost < 0L -> ExchangeSafety.UNAVAILABLE to "未取得有效金豆罐价格"
             cash < 0L -> ExchangeSafety.LOG_ONLY to "实付金额未明确"
             cash > 0L || externalOrder -> ExchangeSafety.LOG_ONLY to "需要实付或外部下单"
-            sku.optString("rightsConfigId").isBlank() -> ExchangeSafety.LOG_ONLY to "未明确内部权益领取方式"
+            sku.isNull("rightsConfigId") || sku.optString("rightsConfigId").isBlank() -> ExchangeSafety.LOG_ONLY to "未明确内部权益领取方式"
+            sku.opt("canBuy") == false || spu.opt("canBuy") == false -> ExchangeSafety.UNAVAILABLE to "当前商品或规格不可兑换"
             dayLeft == 0 || totalLeft == 0 || stock == 0 -> ExchangeSafety.UNAVAILABLE to "库存或兑换次数已用完"
             else -> ExchangeSafety.AUTO to ""
         }
@@ -757,7 +758,7 @@ internal object GoldenBeanTreasureSupport {
             for (i in 0 until list.length()) {
                 val order = list.getJSONObject(i)
                 val no = order.optString("orderNo")
-                require(no.isNotBlank()) { "金豆商城订单缺少 orderNo:$order" }
+                require(!order.isNull("orderNo") && no.isNotBlank()) { "金豆商城订单缺少 orderNo page=$page" }
                 if (orders.put(no, order) == null) added++
             }
             check(list.length() == 0 || added > 0) { "金豆商城订单分页未推进 page=$page" }

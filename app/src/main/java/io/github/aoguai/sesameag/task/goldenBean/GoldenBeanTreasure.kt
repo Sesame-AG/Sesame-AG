@@ -45,12 +45,12 @@ class GoldenBeanTreasure : ModelTask() {
         val modelFields = ModelFields()
         modelFields.addField(
             IntegerModelField("executeInterval", "操作间隔(毫秒)", 500, 500, null)
-                .withDesc("单次金豆操作之间的等待时间，过小可能增加风控。")
+                .withDesc("两次金豆操作之间至少等待 500 毫秒。调大会放慢操作速度。")
                 .also { executeInterval = it },
         )
         modelFields.addField(
             BooleanModelField("goldenBeanTreasure", "签到、求签、任务、矿工与乐园奖励", false)
-                .withDesc("自动处理金豆夺宝签到、每日求签、任务、金猫矿工和金豆乐园抽奖。")
+                .withDesc("自动签到、求签、做任务、参加金猫矿工和乐园抽奖。关闭后，单独设置的换豆和商城兑换仍会执行。")
                 .also { goldenBeanTreasure = it },
         )
         modelFields.addField(
@@ -62,14 +62,14 @@ class GoldenBeanTreasure : ModelTask() {
                 null,
             )
                 .withDesc(
-                    "0 关闭；正数为每日可消耗的肥料额度；-1 使用全部可兑换额度。",
+                    "每天最多用多少农场肥料换金豆。填 0 关闭，填 -1 用完可兑换额度，仍会留下你设置的保留量。",
                 )
                 .also { goldenBeanManureExchangeDailyReserveAmount = it },
         )
         modelFields.addField(
             IntegerModelField("goldenBeanManureRemainingAmount", "肥料换豆后至少保留", 0, 0, null)
                 .withPortScope(ConfigPortScope.GENERIC)
-                .withDesc("兑换后保留的肥料数量，0 不额外保留。与每日肥料额度同时生效。")
+                .withDesc("换豆后至少留下多少肥料供农场使用。填 0 不额外保留，仍受每日换豆额度限制。")
                 .also { goldenBeanManureRemainingAmount = it },
         )
         modelFields.addField(
@@ -81,13 +81,13 @@ class GoldenBeanTreasure : ModelTask() {
                 10000,
             )
                 .withDesc(
-                    "0 不自动兑换；正数为当天目标金豆量；-1 按芝麻炼金入口服务端可兑换额度处理。不会自动消耗芝麻粒。",
+                    "按金豆数量设置每天从芝麻炼金兑换的目标，不是芝麻粒数量。填 0 关闭，填 -1 使用全部可兑换额度。",
                 )
                 .also { goldenBeanSesameExchangeDailyBeanAmount = it },
         )
         modelFields.addField(
             BooleanModelField("goldenBeanMallExchange", "金豆商城 | 兑换", false)
-                .withDesc("使用金豆罐兑换所选商品规格。")
+                .withDesc("用金豆罐里的金豆兑换下方选中的商品。关闭后不会按列表兑换。")
                 .also { goldenBeanMallExchange = it },
         )
         modelFields.addField(
@@ -96,7 +96,7 @@ class GoldenBeanTreasure : ModelTask() {
                 SelectAndCountModelField.SelectListFunc {
                     ExchangeOptionsCache.loadForSettingsCache(UserMap.currentUid, ExchangeOptionsRefreshBridge.TARGET_GOLDEN_BEAN_MALL)
                 },
-            ).withDesc("选择商品规格并设置每日兑换次数；0 表示不限，仍遵守服务端额度。")
+            ).withDesc("选择商品规格和每天最多兑换几次。选中后填 0 表示不限次数，仍受活动额度限制；不想兑换请取消勾选。")
                 .also {
                     it.configPortScope = ConfigPortScope.ACCOUNT_PRIVATE
                     goldenBeanMallExchangeList = it
@@ -124,6 +124,7 @@ class GoldenBeanTreasure : ModelTask() {
             runGoldenBeanMall()
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+            io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
             Log.printStackTrace("GoldenBeanTreasure", "start.run err:", t)
         } finally {
             Log.goldenBean("执行结束-${getName()}")

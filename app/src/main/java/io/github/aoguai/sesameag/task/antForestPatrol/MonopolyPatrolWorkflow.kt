@@ -59,7 +59,10 @@ internal object MonopolyPatrolWorkflow {
         if (!patrolEnabled) return
         if (ApplicationHookConstants.isOffline() || Thread.currentThread().isInterrupted) return
         val props = parsePatrolResponse(AntForestPatrolRpcCall.triggerMonopolyHomeProps())
-        if (!ResChecker.checkRes(TAG, "新巡护首页道具处理失败:", props)) return
+        if (!ResChecker.checkRes(TAG, "新巡护首页道具处理失败:", props)) {
+            if (!ApplicationHookConstants.isOffline()) report?.recordException()
+            return
+        }
         val triggeredProps = props.optJSONArray("triggeredPropList")
         if (triggeredProps != null) {
             for (index in 0 until triggeredProps.length()) {
@@ -71,7 +74,10 @@ internal object MonopolyPatrolWorkflow {
             }
         }
         state = parsePatrolResponse(AntForestPatrolRpcCall.queryMonopolyEntryInfo())
-        if (!ResChecker.checkRes(TAG, "刷新新巡护状态失败:", state)) return
+        if (!ResChecker.checkRes(TAG, "刷新新巡护状态失败:", state)) {
+            if (!ApplicationHookConstants.isOffline()) report?.recordException()
+            return
+        }
         if (state.has("eventInfo")) pendingEvent = state.optJSONObject("eventInfo")
         val confirmedEvents = mutableSetOf<String>()
         val completedMaps = mutableSetOf<String>()
@@ -89,7 +95,7 @@ internal object MonopolyPatrolWorkflow {
                     eventType == "SPECIAL" && flowType == "SINGLE_ACTION_CONFIRM" -> "skip"
                     else -> null
                 }
-                if (eventId.isBlank() || action == null) {
+                if (event.isNull("eventId") || eventId.isBlank() || action == null) {
                     Log.forestPatrol("新巡护事件无可执行动作，停止移动[$eventId] 类型=$eventType 流程=$flowType")
                     break
                 }
@@ -119,7 +125,8 @@ internal object MonopolyPatrolWorkflow {
                         val reward = resultItems.single {
                             it.optString("resultType") == "REWARD" && it.optString("rewardCode") == "GREEN_ENERGY"
                         }
-                        check(prop.getString("propId").isNotBlank() && prop.getString("propCode").isNotBlank()) {
+                        check(!prop.isNull("propId") && !prop.isNull("propCode") &&
+                            prop.getString("propId").isNotBlank() && prop.getString("propCode").isNotBlank()) {
                             "新巡护道具结果缺少道具身份[$eventId]"
                         }
                         check(prop.optString("propType") == "ROB_ENERGY" &&
@@ -144,11 +151,11 @@ internal object MonopolyPatrolWorkflow {
                             "新巡护道具返回的用户状态未对应当前区域和地图[$eventId]"
                         }
                         // PROP 和 REWARD 描述同一笔收益，只按实际奖励记录一次。
-                        rewardConfirmed = true
+                        rewardConfirmed = energy > 0L
                         Log.forestPatrol("新巡护道具已生效[${prop.getString("propId")}] 获得${energy}g能量，巡护累计能量${energyCount}g")
                     } else {
-                        rewardConfirmed = results.length() > 0
-                        Log.forestPatrol("新巡护事件结果[$eventId] 奖励=$results")
+                        // 普通事件可返回道具或选择结果，不能用结果条数推断奖励到账。
+                        Log.forestPatrol("新巡护事件结果[$eventId] $results")
                     }
                     val refreshed = parsePatrolResponse(AntForestPatrolRpcCall.queryMonopolyEntryInfo())
                     report?.ensureCurrent()
@@ -164,9 +171,10 @@ internal object MonopolyPatrolWorkflow {
                     check(!refreshed.has("eventInfo") || refreshed.isNull("eventInfo") ||
                         refreshed.optJSONObject("eventInfo") != null) { "新巡护事件回查的事件结构无效[$eventId]" }
                     val refreshedEvent = refreshed.optJSONObject("eventInfo")
-                    check(refreshedEvent == null || refreshedEvent.optString("eventId") != eventId ||
-                        !refreshedEvent.optBoolean("needConfirm", false)) {
-                        "新巡护事件[$eventId]确认后仍待确认，停止移动"
+                    check(refreshedEvent == null || refreshedEvent.opt("needConfirm") == false ||
+                        !refreshedEvent.isNull("eventId") && refreshedEvent.optString("eventId").isNotBlank() &&
+                        refreshedEvent.optString("eventId") != eventId) {
+                        "新巡护事件[$eventId]确认后未明确结束，停止移动"
                     }
                     state = refreshed
                     pendingEvent = refreshedEvent

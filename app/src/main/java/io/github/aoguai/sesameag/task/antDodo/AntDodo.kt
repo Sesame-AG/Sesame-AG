@@ -91,7 +91,7 @@ class AntDodo : ModelTask() {
         val modelFields = ModelFields()
         modelFields.addField(
             BooleanModelField("collectToFriend", "帮抽卡 | 开启", false).withDesc(
-                "开启后按“帮抽卡 | 动作”和“帮抽卡 | 好友列表”帮好友抽神奇物种卡片。"
+                "按下方名单规则使用帮抽机会，为好友抽取神奇物种卡。"
             ).also { collectToFriend = it }
         )
         modelFields.addField(
@@ -100,7 +100,7 @@ class AntDodo : ModelTask() {
                 "帮抽卡 | 动作",
                 CollectToFriendType.COLLECT,
                 CollectToFriendType.nickNames
-            ).withDesc("选择名单解释方式：仅帮选中好友抽卡，或跳过选中好友。需开启“帮抽卡 | 开启”。").also {
+            ).withDesc("可只帮选中的好友抽卡，也可跳过选中的好友、为其他好友抽卡。").also {
                 collectToFriendType = it
             }
         )
@@ -108,44 +108,44 @@ class AntDodo : ModelTask() {
             FriendSelectionModelField(
                 "collectToFriendList",
                 "帮抽卡 | 好友列表"
-            ).withDesc("设置帮抽卡规则作用的好友名单。").also { collectToFriendList = it }
+            ).withDesc("选择要帮抽或跳过的好友。若选的是排除模式，留空将不排除任何好友。").also { collectToFriendList = it }
         )
         modelFields.addField(
             FriendSelectionModelField(
                 "sendFriendCard",
                 "赠送卡片 | 好友列表"
-            ).withDesc("将当前图鉴的冗余卡片赠送给列表中的一位有效好友，每种至少保留一张。未领奖的幸运组合目标卡暂不赠送。").also {
+            ).withDesc("将当前图鉴的重复卡送给名单中的一位可接收好友，每种至少留一张。未领奖的幸运组合所需卡片暂不赠送。留空不送。").also {
                 sendFriendCard = it
             }
         )
         modelFields.addField(
             BooleanModelField("useProp", "道具 | 使用全部", false).withDesc(
-                "自动使用当前可消费的神奇物种道具，对所有支持的道具类型生效。"
+                "自动消耗所有支持的物种道具，包括下方未单独开启的类型。只想用部分道具时请关闭此项。"
             ).also { useProp = it }
         )
         modelFields.addField(
             BooleanModelField("usePropCollectTimes7Days", "道具 | 抽卡道具", false).withDesc(
-                "单独开启后使用抽卡类道具；开启“道具 | 使用全部”时也会一起生效。"
+                "消耗抽卡道具增加抽卡机会。已开启“使用全部”时，无需单独勾选。"
             ).also { usePropCollectTimes7Days = it }
         )
         modelFields.addField(
             BooleanModelField("usePropCollectHistoryAnimal7Days", "道具 | 抽历史卡道具", false).withDesc(
-                "单独开启后使用历史卡抽卡道具；开启“道具 | 使用全部”时也会一起生效。"
+                "使用抽历史卡道具获取往期卡片。已开启“使用全部”时，即使关闭此项也会使用。"
             ).also { usePropCollectHistoryAnimal7Days = it }
         )
         modelFields.addField(
             BooleanModelField("usePropCollectToFriendTimes7Days", "道具 | 抽好友卡道具", false).withDesc(
-                "单独开启后使用好友卡抽卡道具；开启“道具 | 使用全部”时也会一起生效。"
+                "使用抽好友卡道具。已开启“使用全部”时，即使关闭此项也会使用。"
             ).also { usePropCollectToFriendTimes7Days = it }
         )
         modelFields.addField(
             BooleanModelField("scratchCard", "自动刮卡", false).withDesc(
-                "刮开可刮卡片领取奖励。赠送、交换或消耗卡片合成前先检查刮卡状态。"
+                "刮开可刮的卡片领取奖励。赠送、交换或合成卡片前也会检查刮卡状态。"
             ).also { scratchCard = it }
         )
         modelFields.addField(
             BooleanModelField("autoGenerateBook", "图鉴勋章 | 自动合成", false).withDesc(
-                "图鉴显示“已集齐”时自动合成对应勋章。"
+                "图鉴集齐后自动合成对应勋章。希望手动选择合成时机时请关闭。"
             ).also { autoGenerateBook = it }
         )
         return modelFields
@@ -183,6 +183,10 @@ class AntDodo : ModelTask() {
                 null
             }
             val slots = home?.let { observeCollection(it) }
+            if (home != null && slots == null) {
+                Log.error(TAG, "幸运组合卡位数据不完整，保留目标卡片")
+                TaskExecutionReport.current()?.recordException()
+            }
             if (scratchCard?.value == true) {
                 val collections = home?.optJSONArray("curCollection")
                 for (i in 0 until (collections?.length() ?: 0)) {
@@ -211,6 +215,8 @@ class AntDodo : ModelTask() {
             // 成功互动后仅刷新任务，不用刷新标记反复执行道具与合成业务。
             if (taskListRefreshNeeded) receiveTaskAward(executionState)
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            if (!ApplicationHookConstants.isOffline()) TaskExecutionReport.current()?.recordException()
             Log.runtime(TAG, "start.run err:")
             Log.printStackTrace(TAG, t)
         } finally {
@@ -465,6 +471,7 @@ class AntDodo : ModelTask() {
 
     private fun observeCollection(data: JSONObject): List<JSONObject>? {
         val combination = data.optJSONObject("combination")
+        if (!data.isNull("combination") && combination == null) return null
         val revealed = mutableListOf<JSONObject>()
         if (combination != null) {
             val slots = combination.optJSONArray("slotProgressList") ?: return null
@@ -474,7 +481,7 @@ class AntDodo : ModelTask() {
                 val slot = slots.optJSONObject(i) ?: return null
                 when (slot.opt("revealed")) {
                     true -> {
-                        if (slot.optString("animalId").isBlank()) return null
+                        if (slot.isNull("animalId") || slot.optString("animalId").isBlank()) return null
                         revealed.add(slot)
                     }
                     false -> {
@@ -1763,8 +1770,9 @@ class AntDodo : ModelTask() {
                         Log.error(TAG, "持久帮抽卡尚未完成 remaining=${result.remainingCount ?: "unknown"}")
                         TaskExecutionOutcome.FAILED
                     }
+                    rewardResult?.deferredUntil != null -> TaskExecutionOutcome.DEFERRED
                     rewardResult?.completed == true -> TaskExecutionOutcome.SUCCESS
-                    else -> TaskExecutionOutcome.DEFERRED
+                    else -> TaskExecutionOutcome.SKIPPED
                 }
             }
         }

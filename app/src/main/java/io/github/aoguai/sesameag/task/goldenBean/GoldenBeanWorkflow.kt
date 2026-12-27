@@ -11,6 +11,7 @@ import io.github.aoguai.sesameag.data.Status
 import io.github.aoguai.sesameag.data.StatusFlags
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.exchange.ExchangeSafety
 import io.github.aoguai.sesameag.util.TimeUtil
 import io.github.aoguai.sesameag.util.UserDataStore
@@ -99,6 +100,7 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
             GoldenBeanTreasureSupport.queryMallItems()
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+            TaskExecutionReport.current()?.recordException()
             Log.printStackTrace(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆商城目录暂未完成，保留已有目录与查询进度", t)
         }
     }
@@ -125,7 +127,7 @@ internal suspend fun GoldenBeanTreasure.runGoldenBeanTreasure() {
         needsTaskRefresh = taskResults.values.any { it.progressed } || gameResult.progressed
     }
     if (gameResult.blocked && masterRun != null && !ApplicationHookConstants.isOffline() && RpcDailyCircuit.isCurrent(identity)) {
-        io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordFlow(
+        TaskExecutionReport.current()?.recordFlow(
             TaskFlowExecutionState(), GOLDEN_BEAN_BLACKLIST_MODULE, "金豆乐园",
             io.github.aoguai.sesameag.task.common.TaskFlowRunResult(false, gameResult.progressed, false, 1, failureCount = 1),
         )
@@ -192,10 +194,11 @@ internal fun GoldenBeanTreasure.runGoldenBeanMall() {
                 val snapshot = GoldenBeanTreasureSupport.queryLiveMallItems()
                 val products = snapshot.payload.getJSONArray("items")
                 var selectedProduct: Pair<JSONObject, JSONObject>? = null
-                for (i in 0 until products.length()) {
+                // 目录展示按规格键保留最后一次返回的条目，资格和价格也必须来自同一条。
+                for (i in products.length() - 1 downTo 0) {
                     val spu = products.getJSONObject(i)
                     val skus = spu.optJSONArray("skuModelList") ?: continue
-                    for (j in 0 until skus.length()) {
+                    for (j in skus.length() - 1 downTo 0) {
                         val sku = skus.getJSONObject(j)
                         if ("${spu.optString("spuId")}:${sku.optString("skuId")}" == selectedId) {
                             selectedProduct = spu to sku
@@ -238,6 +241,7 @@ internal fun GoldenBeanTreasure.runGoldenBeanMall() {
                 ))
                 checkCurrent()
                 if (response == null) {
+                    TaskExecutionReport.current()?.recordException()
                     Log.error(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆商城兑换响应为空，保留待确认:$selectedId")
                     return@execute
                 }
@@ -249,6 +253,13 @@ internal fun GoldenBeanTreasure.runGoldenBeanMall() {
                 if (response.opt("canBuy") == false || failure?.failureType in setOf(
                         TaskRpcFailureType.NON_RETRYABLE_INVALID, TaskRpcFailureType.UNSUPPORTED_NO_CLOSURE,
                     )) {
+                    TaskExecutionReport.current()?.recordException()
+                    if (acknowledged || !response.isNull("orderNo") && response.optString("orderNo").isNotBlank()) {
+                        Log.error(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆商城兑换结果冲突[${item.name}]，保留待确认")
+                        request.put("acknowledged", acknowledged).put("orderNo", response.optString("orderNo"))
+                        store.put(GOLDEN_BEAN_MALL_PENDING, request.toString(), requirePersistence = true)
+                        return@execute
+                    }
                     Log.error(GOLDEN_BEAN_BLACKLIST_MODULE, "金豆商城未受理兑换[${item.name}]:$response")
                     store.put(GOLDEN_BEAN_MALL_PENDING, "{}", requirePersistence = true)
                     break
@@ -273,9 +284,12 @@ private fun confirmGoldenBeanMallExchange(store: UserDataStore, pending: JSONObj
         checkCurrent()
         val before = pending.getJSONArray("beforeOrderNos")
         val existed = (0 until before.length()).any { before.optString(it) == orderNo }
-        if (!pending.optBoolean("acknowledged") || orderNo.isBlank() || existed ||
-            orders.none { it.optString("orderNo") == orderNo }
+        val order = orders.singleOrNull { it.optString("orderNo") == orderNo }
+        if (!pending.optBoolean("acknowledged") || orderNo.isBlank() || orderNo == "null" || existed || order == null ||
+            !order.isNull("spuId") && order.optString("spuId") != pending.optString("spuId") ||
+            !order.isNull("skuId") && order.optString("skuId") != pending.optString("skuId")
         ) {
+            TaskExecutionReport.current()?.recordException()
             Log.error(GOLDEN_BEAN_BLACKLIST_MODULE,
                 "金豆商城待确认[${pending.optString("name")}] requestId=${pending.optString("requestId")} " +
                     "orderNo=$orderNo，未确认对应新增订单，不重复提交")
@@ -294,7 +308,7 @@ private fun confirmGoldenBeanMallExchange(store: UserDataStore, pending: JSONObj
     }
     checkCurrent()
     store.put(GOLDEN_BEAN_MALL_PENDING, "{}", requirePersistence = true)
-    Log.goldenBean("金豆商城已确认兑换[${pending.optString("name")}][订单$orderNo]")
+    Log.goldenBean("金豆商城已确认新增订单[${pending.optString("name")}][订单$orderNo]")
     return true
 }
 
