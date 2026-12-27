@@ -51,6 +51,50 @@ object AntMemberRpcCall {
             .apply { if (recommended) put("extInfo", JSONObject().put("componentCode", "musi_test")) }).toString(),
     )
 
+    fun queryGameGift(appId: String): String = RequestManager.requestString(
+        "com.alipay.gameclub.biz.rpc.gift.queryGameGift",
+        JSONArray().put(JSONObject().put("appId", appId).put("giftType", "common")
+            .put("source", GAME_CENTER_SOURCE)).toString(),
+    )
+
+    fun receiveGameGift(appId: String, giftId: String): String = RequestManager.requestString(
+        "com.alipay.gameopenpromo.biz.rpc.gift.receiveGameGift",
+        JSONArray().put(JSONObject().put("appId", appId).put("giftId", giftId)
+            .put("source", GAME_CENTER_SOURCE)).toString(),
+    )
+
+    fun queryParcelMapRewards(): String = RequestManager.requestString(
+        "alipay.mobile.logisticsinteraction.game.parcelMap.queryAllRewards",
+        "[{}]",
+    )
+
+    fun queryParcelMapTaskRewards(): String = RequestManager.requestString(
+        "alipay.mobile.logisticsinteraction.game.parcelMap.queryTaskRewards",
+        "[{}]",
+    )
+
+    fun receiveAllParcelRewards(): String = RequestManager.requestString(
+        "alipay.mobile.logisticsinteraction.game.parcelMap.receiveAllRewards",
+        "[{}]",
+    )
+
+    fun queryParcelPointAccount(): String = RequestManager.requestString(
+        "alipay.mobile.logisticsinteraction.account.queryPointAccount",
+        "[{}]",
+    )
+
+    fun queryParcelPromoTasks(taskCenInfo: String): String = RequestManager.requestString(
+        "alipay.promoprod.task.listQuery",
+        JSONArray().put(JSONObject().put("consultAccessFlag", true).put("taskCenInfo", taskCenInfo)).toString(),
+    )
+
+    fun triggerParcelPromoTask(taskId: String, stage: String, taskCenInfo: String): String =
+        RequestManager.requestString(
+            "alipay.promoprod.applet.trigger",
+            JSONArray().put(JSONObject().put("appletId", taskId).put("retryFlag", "true")
+                .put("stageCode", stage).put("taskCenInfo", taskCenInfo)).toString(),
+        )
+
     fun triggerExpressTask(taskId: String, stage: String): String = RequestManager.requestString(
         "alipay.promoprod.applet.trigger",
         JSONArray().put(JSONObject().put("appletId", taskId).put("stageCode", stage)

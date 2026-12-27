@@ -158,6 +158,7 @@ class AntMember : ModelTask() {
     private var collectInsuredGold: BooleanModelField? = null
     private var enableGameCenter: BooleanModelField? = null
     private var expressWelfare: BooleanModelField? = null
+    private var parcelJourney: BooleanModelField? = null
     internal var merchantSign: BooleanModelField? = null
     internal var merchantKmdk: BooleanModelField? = null
     internal var merchantMoreTask: BooleanModelField? = null
@@ -361,27 +362,27 @@ class AntMember : ModelTask() {
     override fun getFields(): ModelFields {
         val modelFields = ModelFields()
         modelFields.addField(BooleanModelField("memberSign", "会员积分 | 签到", false).withDesc(
-            "执行会员中心每日签到并领取会员积分。"
+            "每天在会员中心签到，领取签到积分。签到页的其他任务需另外开启。"
         ).also {
             memberSign = it
         })
         modelFields.addField(BooleanModelField("memberTask", "会员积分 | 任务", false).withDesc(
-            "执行会员浮球与阶段任务，完成后统一领取会员积分。"
+            "完成会员积分浮球和阶段任务并领取积分。签到页任务和广告任务可在下方单独选择。"
         ).also {
             memberTask = it
         })
         modelFields.addField(BooleanModelField("memberSignPageTask", "会员积分 | 签到页任务", false).withDesc(
-            "需开启“会员积分 | 任务”。查询并处理签到页任务。"
+            "需开启“会员积分 | 任务”。额外完成签到页面里的任务，不只是每日签到。"
         ).also {
             memberSignPageTask = it
         })
         modelFields.addField(BooleanModelField("memberSignInAdTask", "会员积分 | 签到广告任务", false).withDesc(
-            "需开启“会员积分 | 任务”。查询并处理签到广告任务。"
+            "需开启“会员积分 | 任务”。参加签到页的广告活动，使用当天可用的广告奖励次数。"
         ).also {
             memberSignInAdTask = it
         })
         modelFields.addField(BooleanModelField("yebExpGold", "余额宝体验金", false).withDesc(
-            "处理余额宝体验金签到、可自动完成任务、待使用券和兑换。"
+            "参加余额宝体验金签到和活动任务，领取奖励，并自动使用待用券、兑换体验金。想自行用券时请关闭。"
         ).also {
             yebExpGold = it
         })
@@ -391,7 +392,7 @@ class AntMember : ModelTask() {
         modelFields.addField(
             BooleanModelField(
                 "memberPointExchangeBenefit", "会员积分 | 兑换权益", false
-            ).withDesc("自动兑换所选的纯积分虚拟道具；实付或下单权益需手动处理。").also { memberPointExchangeBenefit = it })
+            ).withDesc("用会员积分兑换列表中选中的虚拟权益。需要实付或下单的权益仍由你手动处理。").also { memberPointExchangeBenefit = it })
         modelFields.addField(
             SelectModelField(
                 "memberPointExchangeBenefitList",
@@ -399,7 +400,7 @@ class AntMember : ModelTask() {
                 LinkedHashSet<String?>()
             ) {
                 refreshMemberPointExchangeOptionsForSettings()
-            }.withDesc("勾选需要处理的会员权益。需开启“会员积分 | 兑换权益”。").also { memberPointExchangeBenefitList = it })
+            }.withDesc("只勾选允许花会员积分兑换的权益。需开启“会员积分 | 兑换权益”，留空不兑换。").also { memberPointExchangeBenefitList = it })
 
 
 
@@ -407,56 +408,59 @@ class AntMember : ModelTask() {
         modelFields.addField(
             BooleanModelField(
                 "collectInsuredGold", "蚂蚁保 | 保障金领取", false
-            ).withDesc("领取蚂蚁保页面可收取的签到保障金和活动保障金。").also { collectInsuredGold = it })
+            ).withDesc("在蚂蚁保领取可用的签到保障金和活动保障金。").also { collectInsuredGold = it })
 
         // 黄金票配置
         modelFields.addField(
             BooleanModelField(
                 "enableGoldTicket", "黄金票 | 签到与收取", false
-            ).withDesc("执行黄金票首页签到、日常收取及猜涨跌。").also { enableGoldTicket = it })
+            ).withDesc("在黄金票页面签到、收取奖励，并按下方策略参加猜涨跌。提取或兑换黄金需另行开启。").also { enableGoldTicket = it })
         modelFields.addField(
             ChoiceModelField(
                 "goldTicketGuessStrategy", "黄金票 | 猜涨跌策略", 0,
                 arrayOf("随机", "选择人数最多", "猜涨", "猜跌")
-            ).also { goldTicketGuessStrategy = it })
+            ).withDesc("开启黄金票签到与收取后，按此策略提交竞猜。可随机选择、跟随多数人，或固定猜涨、猜跌。").also { goldTicketGuessStrategy = it })
         modelFields.addField(
             BooleanModelField(
                 "enableGoldTicketConsume", "黄金票 | 提取/兑换黄金", false
-            ).withDesc("黄金票达到提取条件后自动兑换或提取黄金。").also { enableGoldTicketConsume = it })
+            ).withDesc("满足条件时会动用已有黄金票提取或兑换黄金。此项可独立运行，关闭签到并不会关闭兑换。").also { enableGoldTicketConsume = it })
         modelFields.addField(BooleanModelField("enableGameCenter", "游戏中心 | 签到", false).withDesc(
-            "执行游戏中心签到、平台与外部游戏任务，领取玩乐豆和待领宝箱。"
+            "参加签到、平台任务和外部游戏任务，领取玩乐豆、宝箱和可领的游戏礼包。"
         ).also {
             enableGameCenter = it
         })
         modelFields.addField(BooleanModelField("expressWelfare", "我的快递 | 福利任务", false)
-            .withDesc("执行推荐与普通福利任务，领取积分、肥料、森林活力值和海洋碎片。")
+            .withDesc("完成快递页的推荐和普通福利任务，领取积分、肥料、森林活力值或海洋碎片。")
             .also { expressWelfare = it })
+        modelFields.addField(BooleanModelField("parcelJourney", "我的快递 | 包裹游历", false)
+            .withDesc("自动报名并完成可参与的攒芝麻粒任务，一键领取包裹奖励，并查看裹力橙余额变化。")
+            .also { parcelJourney = it })
         modelFields.addField(
             BooleanModelField(
                 "merchantSign", "商家服务 | 签到", false
-            ).withDesc("执行商家服务每日签到，包含可领取时会顺带处理招财金签到积分。").also { merchantSign = it })
+            ).withDesc("每天在商家服务签到，并领取可用的招财金签到积分。").also { merchantSign = it })
         modelFields.addField(
             BooleanModelField(
                 "merchantKmdk", "商家服务 | 开门打卡", false
-            ).withDesc("执行商家服务开门打卡的报名与上午签到，需在可用时段内运行。").also { merchantKmdk = it })
+            ).withDesc("自动报名开门打卡，并在上午开放时段尝试打卡。请确保任务能在该时段运行。").also { merchantKmdk = it })
         modelFields.addField(
             BooleanModelField(
                 "merchantMoreTask", "商家服务 | 积分任务", false
-            ).withDesc("执行商家服务积分任务，并顺带领取任务产出的积分球奖励。").also {
+            ).withDesc("完成商家服务的积分任务并收取产生的积分球。").also {
                 merchantMoreTask = it
             })
         modelFields.addField(
             BooleanModelField(
                 "beanSignIn", "安心豆 | 签到", false
-            ).withDesc("执行安心豆每日签到，领取当天可得的安心豆奖励。").also { beanSignIn = it })
+            ).withDesc("每天签到领取安心豆，不会因此自动开启抽奖或兑换。").also { beanSignIn = it })
         modelFields.addField(
             BooleanModelField(
                 "beanExchangeRight", "安心豆 | 兑换权益", false
-            ).withDesc("按“安心豆 | 兑换列表”刷新并处理安心豆权益；涉及下单或外跳的权益只记录提醒。").also { beanExchangeRight = it })
+            ).withDesc("用安心豆兑换列表中的权益。需要下单或跳转到其他页面的只提醒，不自动兑换。").also { beanExchangeRight = it })
         modelFields.addField(
             BooleanModelField(
                 "beanDrawPrize", "安心豆 | 抽奖", false
-            ).withDesc("查询并参与安心豆抽奖计划，每次消耗 1 豆，抽得现金红包自动到账。").also { beanDrawPrize = it })
+            ).withDesc("参加安心豆抽奖，每次消耗 1 颗安心豆。想把豆子留给兑换时请关闭。").also { beanDrawPrize = it })
         modelFields.addField(
             SelectModelField(
                 "beanExchangeRightList",
@@ -464,21 +468,21 @@ class AntMember : ModelTask() {
                 LinkedHashSet<String?>()
             ) {
                 refreshBeanExchangeRightOptionsForSettings()
-            }.withDesc("勾选允许处理的安心豆权益，需开启“安心豆 | 兑换权益”。").also { beanExchangeRightList = it })
+            }.withDesc("选择允许使用安心豆兑换的权益。需开启“安心豆 | 兑换权益”，留空不兑换。").also { beanExchangeRightList = it })
 
 
         modelFields.addField(
             BooleanModelField("CollectStickers", "账单贴纸 | 领取", false).withDesc(
-                "扫描并领取当前账单周期内可领取的贴纸奖励。"
+                "查看当前账单周期的贴纸，领取尚未领取的奖励。"
             ).also { collectStickers = it }
         )
         modelFields.addField(SelectModelField(
             "billCoinExchangeList", "账单贴贴币 | 权益目录", LinkedHashSet<String?>()
         ) { loadBillCoinOptionsForSettings() }
-            .withDesc("查看商品与兑换条件。"))
+            .withDesc("仅供查看贴贴币商品和兑换条件，选择商品不会自动兑换。"))
         modelFields.addField(
             BooleanModelField("billBlockWorld", "账单拼贴世界 | 自动推进", false).withDesc(
-                "使用已有免费贴纸推进章节和繁荣度；允许为章节或新贴纸腾空间而移动、合成、回收原有画布贴纸，不购买贴纸、不新增消费。"
+                "用已有的免费贴纸推进章节和繁荣度。腾空间时可能移动、合成或回收你摆好的贴纸，不会购买新贴纸。"
             ).also { billBlockWorld = it }
         )
 
@@ -512,6 +516,9 @@ class AntMember : ModelTask() {
                 if (expressWelfare?.value == true) {
                     deferredTasks.add(async(Dispatchers.IO) { doExpressWelfare() })
                 }
+                if (parcelJourney?.value == true) {
+                    deferredTasks.add(async(Dispatchers.IO) { runParcelJourney() })
+                }
 
 
                 scheduleBeanWorkflows(this, deferredTasks)
@@ -535,6 +542,167 @@ class AntMember : ModelTask() {
             } finally {
                 Log.member("执行结束-${getName()}")
             }
+        }
+    }
+
+    private fun parcelSuccess(response: JSONObject): Boolean =
+        response.opt("success") != false && (response.optBoolean("success") ||
+            response.optString("errorCode") == "S200" || response.optString("resultCode") == "100")
+
+    private fun queryParcelBalance(): Int {
+        return try {
+            val response = JSONObject(AntMemberRpcCall.queryParcelPointAccount())
+            if (!parcelSuccess(response)) return -1
+            response.optJSONObject("data")?.optString("balance")?.trim()?.toIntOrNull() ?: -1
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            -1
+        }
+    }
+
+    private fun queryParcelPendingRewards(): Int {
+        return try {
+            val response = JSONObject(AntMemberRpcCall.queryParcelMapTaskRewards())
+            if (!parcelSuccess(response)) return -1
+            response.optJSONObject("data")?.optString("rewardAmount")?.trim()?.toIntOrNull() ?: -1
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            -1
+        }
+    }
+
+    private fun runParcelJourney() {
+        val taskCenInfo = "MZVPQ0DScvD6NjaPJzk8iE31OtnKddQY"
+        try {
+            if (ApplicationHookConstants.isOffline() || Status.hasFlagToday("ParcelJourney::done")) return
+            val balanceBefore = queryParcelBalance()
+            if (ApplicationHookConstants.isOffline()) return
+            var tasksComplete = true
+            var failed = balanceBefore < 0
+            if (failed) Log.error(TAG, "包裹游历[余额查询失败或数据不完整]")
+            try {
+                val listResponse = JSONObject(AntMemberRpcCall.queryParcelPromoTasks(taskCenInfo))
+                val list = listResponse.optJSONArray("taskDetailList")
+                if (!parcelSuccess(listResponse) || list == null) {
+                    Log.error(TAG, "包裹游历[任务列表查询失败或缺少任务列表]")
+                    failed = true
+                } else {
+                    val stopped = TaskBlacklist.getBlacklist(memberTaskBlacklistModule).toMutableSet()
+                    for (i in 0 until list.length()) {
+                        if (ApplicationHookConstants.isOffline()) return
+                        val task = list.optJSONObject(i)
+                        if (task == null || task.isNull("sendCampTriggerType") || task.optString("sendCampTriggerType").isBlank()) {
+                            Log.error(TAG, "包裹游历[第${i + 1}项任务数据不完整]")
+                            failed = true
+                            continue
+                        }
+                        if (task.optString("sendCampTriggerType") != "USER_TRIGGER") continue
+                        val appletId = task.optString("taskId", "").ifBlank { task.optString("appletId", "") }
+                        val current = task.optInt("periodCurrentCompleteNum", -1)
+                        val total = task.optInt("periodTotalCompleteNum", -1)
+                        if (current >= total && total > 0) continue
+                        val detail = task.optJSONObject("taskExtProps")?.optString("TASK_MORPHO_DETAIL").orEmpty()
+                        val immediate = runCatching { JSONObject(detail).opt("immediateClaim") as? Boolean }.getOrNull()
+                        if (immediate == false) continue
+                        if (immediate == null || appletId.isBlank() || appletId == "null" || current < 0 || total <= 0) {
+                            Log.error(TAG, "包裹游历[第${i + 1}项任务资格或进度不完整]")
+                            failed = true
+                            continue
+                        }
+                        // 不能用一次失败来探测报名状态，也不能在拒绝后自动报名重试。
+                        val key = "ParcelJourney:send:$appletId"
+                        // 请求受理不能代替列表进度；下一次正常读取确认终态后才可标记整表完成。
+                        tasksComplete = false
+                        if (task.optString("taskProcessStatus") != "SIGNUP_COMPLETE" || !stopped.add(key)) continue
+                        try {
+                            val response = JSONObject(AntMemberRpcCall.triggerParcelPromoTask(appletId, "send", taskCenInfo))
+                            if (ApplicationHookConstants.isOffline()) return
+                            TaskExecutionReport.current()?.ensureCurrent()
+                            val status = response.optJSONObject("campTriggerInfo")?.optString("status").orEmpty()
+                            if (!response.optBoolean("success") || status != "SUCCESS") {
+                                Log.error(TAG, "包裹游历[攒芝麻粒]$appletId 失败 status=$status code=${response.optString("errorCode")}")
+                                TaskBlacklist.addToBlacklist(memberTaskBlacklistModule, key, "包裹游历攒芝麻粒")
+                                failed = true
+                            } else {
+                                Log.member("包裹游历[攒芝麻粒]请求已受理，任务进度待确认")
+                            }
+                        } catch (t: Throwable) {
+                            if (t is CancellationException || t is InterruptedException) throw t
+                            if (ApplicationHookConstants.isOffline()) return
+                            TaskExecutionReport.current()?.ensureCurrent()
+                            Log.printStackTrace(TAG, "包裹游历任务异常[$appletId]", t)
+                            TaskBlacklist.addToBlacklist(memberTaskBlacklistModule, key, "包裹游历攒芝麻粒")
+                            failed = true
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is InterruptedException) throw t
+                Log.printStackTrace(TAG, "包裹游历任务查询异常", t)
+                failed = true
+            }
+            if (failed) TaskExecutionReport.current()?.recordException()
+            if (ApplicationHookConstants.isOffline()) return
+            val receiveKey = "ParcelJourney:receive"
+            var remaining = queryParcelPendingRewards()
+            var rounds = 0
+            while (remaining > 0 && rounds < 3 && !TaskBlacklist.isTaskInBlacklist(memberTaskBlacklistModule, receiveKey)) {
+                if (ApplicationHookConstants.isOffline()) return
+                rounds++
+                val receipt = try {
+                    JSONObject(AntMemberRpcCall.receiveAllParcelRewards())
+                } catch (t: Throwable) {
+                    if (t is CancellationException || t is InterruptedException) throw t
+                    if (ApplicationHookConstants.isOffline()) return
+                    TaskExecutionReport.current()?.ensureCurrent()
+                    TaskBlacklist.addToBlacklist(memberTaskBlacklistModule, receiveKey, "一键领包裹奖励")
+                    throw t
+                }
+                if (ApplicationHookConstants.isOffline()) return
+                TaskExecutionReport.current()?.ensureCurrent()
+                if (!parcelSuccess(receipt)) {
+                    Log.error(TAG, "包裹游历[一键领包裹奖励]失败 code=${receipt.optString("errorCode")}")
+                    TaskBlacklist.addToBlacklist(memberTaskBlacklistModule, receiveKey, "一键领包裹奖励")
+                    TaskExecutionReport.current()?.recordException()
+                    break
+                }
+                val before = remaining
+                remaining = queryParcelPendingRewards()
+                if (remaining < 0 || remaining >= before) {
+                    if (ApplicationHookConstants.isOffline()) return
+                    TaskExecutionReport.current()?.ensureCurrent()
+                    TaskBlacklist.addToBlacklist(memberTaskBlacklistModule, receiveKey, "一键领包裹奖励")
+                    if (remaining >= before) {
+                        Log.error(TAG, "包裹游历[领取后待领数量未减少]")
+                        TaskExecutionReport.current()?.recordException()
+                    }
+                    break
+                }
+            }
+            if (ApplicationHookConstants.isOffline()) return
+            if (remaining < 0) {
+                Log.error(TAG, "包裹游历[待领数量查询失败或数据不完整]")
+                TaskExecutionReport.current()?.recordException()
+            }
+            val balanceAfter = if (rounds > 0) queryParcelBalance() else balanceBefore
+            TaskExecutionReport.current()?.ensureCurrent()
+            if (ApplicationHookConstants.isOffline()) return
+            if (rounds > 0 && balanceAfter < 0) {
+                Log.error(TAG, "包裹游历[领取后余额查询失败或数据不完整]")
+                TaskExecutionReport.current()?.recordException()
+                failed = true
+            }
+            if (!failed && tasksComplete && remaining == 0) {
+                Status.setFlagToday("ParcelJourney::done")
+            }
+            if (balanceBefore >= 0 && balanceAfter > balanceBefore) {
+                Log.member("包裹游历[裹力橙余额增加]+${balanceAfter - balanceBefore} 当前余额=$balanceAfter")
+            }
+            Log.member("包裹游历结束 任务完成=${tasksComplete && !failed} 待领=${if (remaining < 0) "未知" else remaining.toString()}")
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            Log.printStackTrace(TAG, "包裹游历异常", t)
+            TaskExecutionReport.current()?.recordException()
         }
     }
 
@@ -6081,6 +6249,55 @@ class AntMember : ModelTask() {
         override fun logError(message: String) = Log.error(TAG, message)
     }
 
+    private fun collectGameCenterGiftAppIds(node: Any?, result: MutableSet<String>) {
+        when (node) {
+            is JSONArray -> for (i in 0 until node.length()) collectGameCenterGiftAppIds(node.opt(i), result)
+            is JSONObject -> {
+                for (key in arrayOf("gameAppId", "appId")) {
+                    val value = node.optString(key)
+                    if (value.length >= 15 && value.all { it.isDigit() }) result.add(value)
+                }
+                val names = node.names() ?: return
+                for (i in 0 until names.length()) collectGameCenterGiftAppIds(node.opt(names.optString(i)), result)
+            }
+        }
+    }
+
+    private suspend fun runGameCenterGifts() {
+        if (ApplicationHookConstants.isOffline()) return
+        val appIds = LinkedHashSet<String>()
+        try {
+            collectGameCenterGiftAppIds(JSONObject(AntMemberRpcCall.queryGameCenterTaskList()), appIds)
+        } catch (_: Throwable) {
+        }
+        if (appIds.isEmpty()) return
+        for (appId in appIds.take(30)) {
+            if (ApplicationHookConstants.isOffline()) return
+            try {
+                val response = JSONObject(AntMemberRpcCall.queryGameGift(appId))
+                if (!ResChecker.checkRes(TAG, response)) continue
+                val gifts = response.optJSONObject("data")?.optJSONArray("giftInfoVOList") ?: continue
+                for (i in 0 until gifts.length()) {
+                    val gift = gifts.optJSONObject(i) ?: continue
+                    if (gift.optBoolean("cantReceive", false)) continue
+                    if (gift.optString("receiveStatus") != "TO_RECEIVE") continue
+                    val giftId = gift.optString("giftId")
+                    if (giftId.isBlank()) continue
+                    val receipt = JSONObject(AntMemberRpcCall.receiveGameGift(appId, giftId))
+                    if (ResChecker.checkRes(TAG, receipt)) {
+                        Log.member("游戏中心礼包🎁[${gift.optString("giftTypeName")}] 领取成功")
+                    } else {
+                        Log.error(TAG, "游戏中心礼包领取未确认 appId=$appId giftId=$giftId raw=$receipt")
+                    }
+                    if (ApplicationHookConstants.isOffline()) return
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is InterruptedException) throw t
+                Log.error(TAG, "游戏中心礼包查询异常 appId=$appId: ${t.message}")
+            }
+        }
+    }
+
     private suspend fun enableGameCenter() {
         try {
             // 旧平台和赚现金共享的完成标记不代表余额、乐豆或新上架的任务不再变化。
@@ -6218,6 +6435,13 @@ class AntMember : ModelTask() {
                 }
             } catch (th: Throwable) {
                 Log.printStackTrace(TAG, "enableGameCenter.point err:", th)
+            }
+
+            try {
+                runGameCenterGifts()
+            } catch (th: Throwable) {
+                if (th is CancellationException || th is InterruptedException) throw th
+                Log.printStackTrace(TAG, "enableGameCenter.gifts err:", th)
             }
 
             val p2eHandled = memberFloatingBallQueue.submit { runGameCenterP2e() }
