@@ -4,6 +4,7 @@ import io.github.aoguai.sesameag.data.Status
 import io.github.aoguai.sesameag.data.StatusFlags
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.common.TaskFlowAction
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
 import io.github.aoguai.sesameag.task.common.TaskFlowAdapter
@@ -44,10 +45,17 @@ private class YebExpGoldTaskGroup(
     fun getTaskForSource(source: YebExpGoldTaskSource): JSONObject? = taskBySource[source]
 
     fun getPreferredActionSource(): YebExpGoldTaskSource {
-        return if (taskBySource.containsKey(YebExpGoldTaskSource.PROMO_TASK_LIST)) {
-            YebExpGoldTaskSource.PROMO_TASK_LIST
-        } else {
-            YebExpGoldTaskSource.MAIN_QUERY
+        // 同一任务可能同时出现在首页和活动列表，按实际阶段选择，不能让列表来源覆盖已报名或已到账状态。
+        val promo = taskBySource[YebExpGoldTaskSource.PROMO_TASK_LIST] ?: return YebExpGoldTaskSource.MAIN_QUERY
+        val main = taskBySource[YebExpGoldTaskSource.MAIN_QUERY] ?: return YebExpGoldTaskSource.PROMO_TASK_LIST
+        val stages = listOf("not_sign", "sign", "not_done", "complete")
+        val mainStage = stages.indexOf(getYebExpGoldTaskRunStatus(main))
+        val promoStage = stages.indexOf(getYebExpGoldTaskRunStatus(promo))
+        return when {
+            isYebExpGoldTaskReceived(promo) -> YebExpGoldTaskSource.PROMO_TASK_LIST
+            isYebExpGoldTaskReceived(main) -> YebExpGoldTaskSource.MAIN_QUERY
+            mainStage > promoStage || mainStage == 0 && promoStage == 0 -> YebExpGoldTaskSource.MAIN_QUERY
+            else -> YebExpGoldTaskSource.PROMO_TASK_LIST
         }
     }
 
@@ -72,7 +80,8 @@ internal fun AntMember.handleYebExpGoldTasks() {
         val indexResult = TaskFlowEngine(YebExpGoldTaskFlowAdapter(this, useIndex = true), roundSleepMs = 425L).run()
         if (indexResult.interrupted || ApplicationHookConstants.isOffline()) return
         val manualTaskTitles = LinkedHashSet<String>()
-        var handledTask = trySignInYebExpGold(manualTaskTitles) || indexResult.progressChanged
+        var handledTask = trySignInYebExpGold(manualTaskTitles) ||
+            trySignInYebExpGoldMain(manualTaskTitles) || indexResult.progressChanged
         if (ApplicationHookConstants.isOffline()) return
         val adapter = YebExpGoldTaskFlowAdapter(this)
         val runResult = TaskFlowEngine(adapter, roundSleepMs = 425L).run()
@@ -103,6 +112,8 @@ internal fun AntMember.handleYebExpGoldTasks() {
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
+        if (t is InterruptedException) throw t
+        if (!ApplicationHookConstants.isOffline()) TaskExecutionReport.current()?.recordException()
         Log.printStackTrace("AntMemberYebExpGold", "handleYebExpGoldTasks err:", t)
     }
 }
@@ -201,6 +212,15 @@ private class YebExpGoldTaskFlowAdapter(
             val group = registry.groups.getOrPut(taskId) {
                 YebExpGoldTaskGroup(taskId).apply { putTask(YebExpGoldTaskSource.MAIN_QUERY, reward) }
             }
+            if (isYebExpGoldTaskReceived(reward)) {
+                markYebExpGoldTaskGroupHandledToday(group)
+                items[taskId] = TaskFlowItem(
+                    id = taskId, title = group.getTitle(), status = "complete",
+                    type = group.getPreferredActionSource().name, raw = reward,
+                )
+                continue
+            }
+            if (group.getActionTask()?.let(::isYebExpGoldTaskReceived) == true) continue
             items[taskId] = TaskFlowItem(
                 id = taskId,
                 title = getYebExpGoldCompletedTitle(reward, group.getDisplayTask(), taskId),
@@ -218,14 +238,25 @@ private class YebExpGoldTaskFlowAdapter(
         if (item.actionType == TaskFlowAction.RECEIVE.logName) return TaskFlowPhase.REWARD_READY
         return when (item.status) {
             "complete" -> TaskFlowPhase.TERMINAL
-            "not_sign", "sign" -> when {
-                useIndex && item.status == "not_sign" -> TaskFlowPhase.SIGNUP_REQUIRED
-                item.type == YebExpGoldTaskSource.MAIN_QUERY.name -> TaskFlowPhase.SIGNUP_REQUIRED
-                else -> TaskFlowPhase.READY_TO_COMPLETE
-            }
-            "not_done" -> TaskFlowPhase.READY_TO_COMPLETE
+            "not_sign" -> TaskFlowPhase.SIGNUP_REQUIRED
+            "sign", "not_done" -> TaskFlowPhase.READY_TO_COMPLETE
             else -> TaskFlowPhase.UNKNOWN
         }
+    }
+
+    override fun isPendingActionResolved(
+        item: TaskFlowItem,
+        action: TaskFlowAction,
+        response: JSONObject,
+        items: List<TaskFlowItem>,
+        submitted: JSONObject?,
+    ): Boolean? {
+        if (action != TaskFlowAction.RECEIVE) return null
+        val asset = item.raw?.optString("assetId").orEmpty()
+        val current = items.singleOrNull {
+            isSameTask(item, it) && (asset.isBlank() || it.raw?.optString("assetId") == asset)
+        } ?: return false
+        return current.raw?.let(::isYebExpGoldTaskReceived) == true
     }
 
     override fun shouldSkipByTodayState(item: TaskFlowItem): Boolean =
@@ -237,8 +268,14 @@ private class YebExpGoldTaskFlowAdapter(
         if (!useIndex) {
             val group = registry.groups.getValue(taskId)
             val source = group.getPreferredActionSource()
+            if (source != YebExpGoldTaskSource.MAIN_QUERY) {
+                return TaskFlowActionResult.failure(
+                    TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = "活动列表任务未报名，没有对应首页报名入口",
+                    detail = "taskId=$taskId", continueCurrentRoundOnFailure = true,
+                ).copy(submissionStarted = false)
+            }
             return handleYebExpGoldTaskActionResult(
-                member, group, item.title, source, triggerYebExpGoldTaskBySource(taskId, source),
+                member, group, item.title, source, JSONObject(AntMemberYebExpGoldRpcCall.triggerYebExpGoldMainQueryTask(taskId)),
             )
         }
         if (indexTaskConfig.optString("triggerTaskCode").isBlank()) {
@@ -321,7 +358,7 @@ private class YebExpGoldTaskFlowAdapter(
         val source = group.getPreferredActionSource()
         val taskId = item.id
         val response = if (source == YebExpGoldTaskSource.MAIN_QUERY) {
-            triggerYebExpGoldTaskBySource(taskId, source)
+            JSONObject(AntMemberYebExpGoldRpcCall.triggerYebExpGoldMainQueryTask(taskId))
         } else {
             completeYebExpGoldTaskBySource(taskId, source)
         }
@@ -460,6 +497,7 @@ private fun trySignInYebExpGold(manualTaskTitles: MutableSet<String>): Boolean {
         return false
     }
     var title = taskKey
+    var attempted = false
     try {
         val queryResponse = JSONObject(AntMemberYebExpGoldRpcCall.queryYebExpGoldIndex(2))
         if (RpcDailyCircuit.isStopResponse(queryResponse) || RpcOfflineRisk.isHardBlocked(queryResponse) ||
@@ -489,6 +527,9 @@ private fun trySignInYebExpGold(manualTaskTitles: MutableSet<String>): Boolean {
         }
         val amount = signData?.optString("prizeAmountFormat").orEmpty()
         title = if (amount.isBlank()) taskKey else "$taskKey(${amount}元)"
+        if (ApplicationHookConstants.isOffline()) return false
+        TaskExecutionReport.current()?.ensureCurrent()
+        attempted = true
         val signResponse = JSONObject(AntMemberYebExpGoldRpcCall.signInYebExpGold())
         if (RpcDailyCircuit.isStopResponse(signResponse) || RpcOfflineRisk.isHardBlocked(signResponse) ||
             ApplicationHookConstants.isOffline()
@@ -496,6 +537,7 @@ private fun trySignInYebExpGold(manualTaskTitles: MutableSet<String>): Boolean {
             manualTaskTitles.add(title)
             return false
         }
+        TaskExecutionReport.current()?.ensureCurrent()
         // 警告：签到失败立即记录当日停止，不能查询首页将失败改成成功或下轮再签。
         if (!isYebExpGoldSuccess(signResponse)) {
             Log.error("AntMemberYebExpGold", "余额宝体验金签到失败 rpc=com.alipay.yebscenebff.needle.expGold.sign raw=$signResponse")
@@ -510,6 +552,7 @@ private fun trySignInYebExpGold(manualTaskTitles: MutableSet<String>): Boolean {
             if (RpcDailyCircuit.isStopResponse(refreshed) || RpcOfflineRisk.isHardBlocked(refreshed) ||
                 ApplicationHookConstants.isOffline()
             ) return false
+            TaskExecutionReport.current()?.ensureCurrent()
             confirmedSign = getYebExpGoldTodaySignItem(refreshed)
             val refreshedSign = refreshed.optJSONObject("result")?.optJSONObject("sign")
             if (!isYebExpGoldSuccess(refreshed) || refreshedSign?.optBoolean("success") != true ||
@@ -529,14 +572,125 @@ private fun trySignInYebExpGold(manualTaskTitles: MutableSet<String>): Boolean {
     } catch (t: Throwable) {
         if (t is CancellationException || t is InterruptedException) throw t
         if (!ApplicationHookConstants.isOffline()) {
-            io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.ensureCurrent()
-            TaskBlacklist.addToBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey, title)
-            io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
+            TaskExecutionReport.current()?.ensureCurrent()
+            if (attempted) TaskBlacklist.addToBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey, title)
+            TaskExecutionReport.current()?.recordException()
         }
-        Log.printStackTrace("AntMemberYebExpGold", "余额宝体验金签到异常", t)
+        Log.printStackTrace("AntMemberYebExpGold", if (attempted) "余额宝体验金签到异常" else "余额宝体验金签到查询异常", t)
         manualTaskTitles.add(title)
         return false
     }
+}
+
+private fun trySignInYebExpGoldMain(manualTaskTitles: MutableSet<String>): Boolean {
+    val taskKey = "余额宝体验金首页签到"
+    if (TaskBlacklist.isTaskInBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey)) return false
+    var attempted = false
+    try {
+        val queryResponse = JSONObject(AntMemberYebExpGoldRpcCall.queryYebExpGoldMain())
+        if (RpcDailyCircuit.isStopResponse(queryResponse) || RpcOfflineRisk.isHardBlocked(queryResponse) ||
+            ApplicationHookConstants.isOffline()
+        ) return false
+        if (!isYebExpGoldSuccess(queryResponse)) {
+            Log.error("AntMemberYebExpGold", "首页签到状态查询失败")
+            TaskExecutionReport.current()?.recordException()
+            manualTaskTitles.add(taskKey)
+            return false
+        }
+        fun findToday(node: Any?): JSONObject? {
+            when (node) {
+                is JSONArray -> for (i in 0 until node.length()) findToday(node.opt(i))?.let { return it }
+                is JSONObject -> {
+                    val info = node.optJSONObject("signInfo")
+                    if (info != null && info.optString("signDateDesc").equals("TODAY", ignoreCase = true)) return node
+                    val names = node.names() ?: return null
+                    for (i in 0 until names.length()) findToday(node.opt(names.optString(i)))?.let { return it }
+                }
+            }
+            return null
+        }
+        val today = findToday(queryResponse.optJSONObject("resultData")?.optJSONObject("signInData"))
+            ?: findToday(queryResponse)
+        val status = today?.optJSONObject("signInfo")?.optString("signStatus").orEmpty().uppercase()
+        if (status == "SIGNED") return false
+        if (status !in setOf("TO_SIGNED", "UNSIGNED")) {
+            Log.error("AntMemberYebExpGold", "首页签到状态不完整 status=$status")
+            TaskExecutionReport.current()?.recordException()
+            manualTaskTitles.add(taskKey)
+            return false
+        }
+        val page = JSONObject(AntMemberYebExpGoldRpcCall.renderYebServiceHubPage())
+        if (!isYebExpGoldSuccess(page)) {
+            Log.error("AntMemberYebExpGold", "首页签到配置查询失败")
+            TaskExecutionReport.current()?.recordException()
+            manualTaskTitles.add(taskKey)
+            return false
+        }
+        val playId = findYebExpGoldJsonString(page, "signInPlayId")
+        if (playId.isBlank() || playId == "null") {
+            Log.error("AntMemberYebExpGold", "首页签到配置不完整，缺少 signInPlayId")
+            TaskExecutionReport.current()?.recordException()
+            manualTaskTitles.add(taskKey)
+            return false
+        }
+        if (ApplicationHookConstants.isOffline()) return false
+        TaskExecutionReport.current()?.ensureCurrent()
+        attempted = true
+        val signResponse = JSONObject(AntMemberYebExpGoldRpcCall.signInYebExpGoldMain(playId))
+        if (ApplicationHookConstants.isOffline()) return false
+        TaskExecutionReport.current()?.ensureCurrent()
+        if (!isYebExpGoldSuccess(signResponse)) {
+            Log.error("AntMemberYebExpGold", "首页签到失败 rpc=com.alipay.yebscenebff.needle.yebExpGold.signIn raw=$signResponse")
+            TaskBlacklist.addToBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey, taskKey)
+            TaskExecutionReport.current()?.recordException()
+            manualTaskTitles.add(taskKey)
+            return false
+        }
+        val refreshed = JSONObject(AntMemberYebExpGoldRpcCall.queryYebExpGoldMain())
+        if (ApplicationHookConstants.isOffline()) return false
+        TaskExecutionReport.current()?.ensureCurrent()
+        val confirmed = if (isYebExpGoldSuccess(refreshed)) {
+            val item = findToday(refreshed.optJSONObject("resultData")?.optJSONObject("signInData")) ?: findToday(refreshed)
+            item?.optJSONObject("signInfo")?.optString("signStatus").equals("SIGNED", ignoreCase = true)
+        } else false
+        if (confirmed) {
+            Log.member("余额宝体验金首页签到成功 playId=$playId")
+            return true
+        }
+        Log.error("AntMemberYebExpGold", "首页签到后未确认 SIGNED")
+        TaskExecutionReport.current()?.recordException()
+        TaskBlacklist.addToBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey, taskKey)
+        manualTaskTitles.add(taskKey)
+        return false
+    } catch (t: Throwable) {
+        if (t is CancellationException || t is InterruptedException) throw t
+        if (ApplicationHookConstants.isOffline()) return false
+        TaskExecutionReport.current()?.ensureCurrent()
+        TaskExecutionReport.current()?.recordException()
+        if (attempted) TaskBlacklist.addToBlacklist(YEB_TASK_BLACKLIST_MODULE, taskKey, taskKey)
+        Log.printStackTrace("AntMemberYebExpGold", if (attempted) "首页签到异常" else "首页签到查询异常", t)
+        manualTaskTitles.add(taskKey)
+        return false
+    }
+}
+
+private fun findYebExpGoldJsonString(node: Any?, key: String): String {
+    when (node) {
+        is JSONArray -> for (i in 0 until node.length()) {
+            val found = findYebExpGoldJsonString(node.opt(i), key)
+            if (found.isNotBlank()) return found
+        }
+        is JSONObject -> {
+            val direct = node.optString(key)
+            if (direct.isNotBlank()) return direct
+            val names = node.names() ?: return ""
+            for (i in 0 until names.length()) {
+                val found = findYebExpGoldJsonString(node.opt(names.optString(i)), key)
+                if (found.isNotBlank()) return found
+            }
+        }
+    }
+    return ""
 }
 
 private fun logYebExpGoldSignInRewards(
@@ -663,24 +817,17 @@ private fun handleYebExpGoldTaskActionResult(
             continueCurrentRoundOnFailure = true,
         )
     }
-    if (isYebExpGoldTaskReceived(verifiedTask) &&
-        (!receiving || verifiedTask.optString("taskProcessStatus") == "RECEIVE_SUCCESS")
-    ) {
+    if (isYebExpGoldTaskReceived(verifiedTask)) {
         markYebExpGoldTaskGroupHandledToday(group)
         Log.member("余额宝体验金任务[$title]#回查确认完成")
         return TaskFlowActionResult.success(refreshAfterAction = true)
     }
     val status = getYebExpGoldTaskRunStatus(verifiedTask)
-    if (!receiving && previousStatus == status) {
-        // 单任务回执已明确该阶段没有推进，不再为此重扫双来源列表。
-        return TaskFlowActionResult.failure(
-            TaskRpcFailureType.NON_RETRYABLE_INVALID, message = "单任务状态未推进：$previousStatus → $status",
-            rpc = queryRpc, raw = verifiedResponse.toString(), detail = detail,
-            continueCurrentRoundOnFailure = true,
-        )
+    if (previousStatus == status) {
+        // 单项回查可能早于列表更新，交给本轮统一刷新确认，不写入当日失败。
+        return TaskFlowActionResult.success(progressChanged = false)
     }
-    val signed = !receiving && (previousStatus == "not_sign" && status in setOf("sign", "not_done") ||
-        previousStatus == "sign" && status == "not_done")
+    val signed = !receiving && previousStatus == "not_sign" && status in setOf("sign", "not_done")
     return TaskFlowActionResult.success(refreshAfterAction = true, progressChanged = signed)
 }
 
@@ -891,17 +1038,6 @@ private fun completeYebExpGoldTaskBySource(
     return JSONObject(response)
 }
 
-private fun triggerYebExpGoldTaskBySource(
-    taskId: String,
-    source: YebExpGoldTaskSource
-): JSONObject {
-    val response = when (source) {
-        YebExpGoldTaskSource.PROMO_TASK_LIST -> AntMemberYebExpGoldRpcCall.completeYebExpGoldTask(taskId)
-        YebExpGoldTaskSource.MAIN_QUERY -> AntMemberYebExpGoldRpcCall.triggerYebExpGoldMainQueryTask(taskId)
-    }
-    return JSONObject(response)
-}
-
 private fun hasTrackableYebExpGoldTaskStatus(task: JSONObject): Boolean {
     return task.has("simplifiedStatus") ||
         task.optString("taskProcessStatus").isNotBlank()
@@ -909,9 +1045,6 @@ private fun hasTrackableYebExpGoldTaskStatus(task: JSONObject): Boolean {
 
 private fun getYebExpGoldTaskRunStatus(task: JSONObject): String {
     val simplifiedStatus = task.optString("simplifiedStatus").trim().lowercase()
-    if (simplifiedStatus.isNotBlank()) {
-        return simplifiedStatus
-    }
     return when (task.optString("taskProcessStatus").trim().uppercase()) {
         "RECEIVE_SUCCESS",
         "HAS_RECEIVED",
@@ -921,17 +1054,13 @@ private fun getYebExpGoldTaskRunStatus(task: JSONObject): String {
         "COMPLETED",
         "SUCCESS" -> "complete"
 
-        "NOT_DONE",
-        "WAIT_COMPLETE",
-        "SIGNUP_COMPLETE",
-        "SIGNUP_COMPLETED",
-        "PROCESSING" -> "not_done"
-
+        "SIGNUP_COMPLETE", "SIGNUP_COMPLETED" -> "sign"
+        "NOT_DONE", "WAIT_COMPLETE", "PROCESSING" -> "not_done"
         "NONE_SIGNUP",
         "UN_SIGNUP",
         "SIGNUP_EXPIRED" -> "not_sign"
 
-        else -> ""
+        else -> simplifiedStatus
     }
 }
 
@@ -980,8 +1109,7 @@ private fun hasYebExpGoldSendSuccess(response: JSONObject): Boolean {
 }
 
 private fun isYebExpGoldTaskReceived(task: JSONObject): Boolean {
-    val taskProcessStatus = task.optString("taskProcessStatus").uppercase()
-    return getYebExpGoldTaskRunStatus(task) == "complete" || taskProcessStatus == "RECEIVE_SUCCESS"
+    return task.optString("taskProcessStatus").trim().uppercase() in setOf("RECEIVE_SUCCESS", "HAS_RECEIVED", "RECEIVED")
 }
 
 private fun getYebExpGoldTaskTitle(

@@ -32,6 +32,20 @@ object AntMemberYebExpGoldRpcCall {
         )
     }
 
+    fun renderYebServiceHubPage(): String {
+        return RequestManager.requestString(
+            "com.alipay.yebbffweb.needle.yebSvcHub.renderPage",
+            "[{\"globalBlockFeature\":{},\"pageCode\":\"YUEBAO_SERVICE_HUB_PAGE\"}]"
+        )
+    }
+
+    fun signInYebExpGoldMain(signInPlayId: String): String {
+        return RequestManager.requestString(
+            "com.alipay.yebscenebff.needle.yebExpGold.signIn",
+            JSONArray().put(JSONObject().put("signInPlayId", signInPlayId)).toString()
+        )
+    }
+
     fun queryYebExpGoldIndex(modeFlag: Int): String = RequestManager.requestString(
         "com.alipay.yebscenebff.needle.expGold.index",
         JSONArray().put(JSONObject().put("modeFlag", modeFlag)).toString()
