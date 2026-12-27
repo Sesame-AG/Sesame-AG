@@ -73,22 +73,35 @@ internal fun AntOrchard.runOrchardChouChouLe(userId: String, rewardsOnly: Boolea
             val previousBalance = balance
             val response = JSONObject(AntOrchardRpcCall.batchDraw(activityId, balance, userId))
             adapter.recordActivityResponse(response)
-            if (!ResChecker.checkRes(TAG, response)) {
-                Log.error(TAG, "农场抽抽乐抽奖失败 activityId=$activityId times=$balance raw=$response")
+            if (ApplicationHookConstants.isOffline()) return TaskExecutionOutcome.CANCELLED
+            TaskExecutionReport.current()?.ensureCurrent(userId)
+            if (response.opt("success") == false || !ResChecker.checkRes(TAG, response)) {
+                Log.error(TAG, "农场抽抽乐抽奖失败 activityId=$activityId times=$balance code=${response.optString("code")}")
                 return TaskExecutionOutcome.FAILED
             }
+            balance = response.optJSONObject("drawAsset")?.optInt("blance", -1) ?: -1
+            if (balance < 0 || balance >= previousBalance) {
+                Log.error(TAG, "农场抽抽乐次数未确认减少，停止抽奖 前=$previousBalance 后=$balance")
+                return TaskExecutionOutcome.FAILED
+            }
+            Log.orchard("农场抽抽乐次数减少${previousBalance - balance}，剩余$balance")
+            // 抽奖结果仅表示抽中，不能据此确认支付红包等外部权益已入账。
             val prizes = response.optJSONArray("drawResultList")
+            var incomplete = prizes == null || prizes.length() == 0
             if (prizes != null) {
                 for (index in 0 until prizes.length()) {
-                    val prize = prizes.optJSONObject(index)?.optJSONObject("prizeVO") ?: continue
-                    Log.orchard("农场抽抽乐[${prize.optString("prizeName")}] × ${prize.optInt("prizeNum", 1)}")
+                    val prize = prizes.optJSONObject(index)?.optJSONObject("prizeVO")
+                    if (prize == null || prize.isNull("prizeName") || prize.optString("prizeName").isBlank()) {
+                        incomplete = true
+                        continue
+                    }
+                    val quantity = prize.optInt("prizeNum", -1)
+                    val suffix = if (quantity > 0) " × $quantity" else ""
+                    Log.orchard("农场抽抽乐抽中[${prize.optString("prizeName")}]$suffix")
                 }
             }
-            balance = response.getJSONObject("drawAsset").getInt("blance")
-            require(balance >= 0) { "农场抽抽乐抽奖后余额无效" }
-            Log.orchard("农场抽抽乐剩余次数: $balance")
-            if (balance >= previousBalance) {
-                Log.error(TAG, "农场抽抽乐余额未推进，停止本次抽奖 raw=$response")
+            if (incomplete) {
+                Log.error(TAG, "农场抽抽乐次数已扣减，奖品结果不完整，停止本次抽奖")
                 return TaskExecutionOutcome.FAILED
             }
             // 剩余次数大于零时按农场 executeInterval 配置衔接下一次抽奖。
@@ -97,6 +110,7 @@ internal fun AntOrchard.runOrchardChouChouLe(userId: String, rewardsOnly: Boolea
         return when {
             ApplicationHookConstants.isOffline() -> TaskExecutionOutcome.CANCELLED
             taskResult.failureCount > 0 -> TaskExecutionOutcome.FAILED
+            taskResult.deferredUntil != null -> TaskExecutionOutcome.DEFERRED
             else -> TaskExecutionOutcome.SUCCESS
         }
     } catch (t: Throwable) {

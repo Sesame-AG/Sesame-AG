@@ -11,7 +11,7 @@ import java.lang.reflect.InvocationTargetException
 
 /** 使用宿主 MTOP 服务执行已有第三方完成协议；不经普通 RPC 通道，也不自动重放写请求。 */
 object MtopTaskCall {
-    fun call(api: String, data: JSONObject, referer: String, onInvoked: () -> Unit): String {
+    fun call(api: String, data: JSONObject, referer: String, usePost: Boolean = false, ttid: String = "", onInvoked: () -> Unit): String {
         val session = requireNotNull(AccountSessionCoordinator.currentSession()) { "当前没有账号会话" }
         check(!ApplicationHookConstants.isOffline()) { "当前已离线" }
         val loader = requireNotNull(ApplicationHook.classLoader) { "宿主 ClassLoader 不可用" }
@@ -34,7 +34,8 @@ object MtopTaskCall {
                 "apiName" to api,
                 "apiVersion" to "1.0",
                 "dataText" to data.toString(),
-                "usePost" to requireNotNull(methodClass.getField("GET").get(null)),
+                "usePost" to requireNotNull(runCatching { methodClass.getField(if (usePost) "POST" else "GET").get(null) }
+                    .getOrElse { methodClass.getField(if (usePost) "POST" else "GET").get(null) }),
                 "type" to "originaljson",
                 "timeout" to 15_000,
                 "needHttps" to true,
@@ -46,7 +47,7 @@ object MtopTaskCall {
                 "isvOpenAppkey" to "DEFAULT_AUTH",
                 "isvAccessToken" to "",
                 "customHost" to "",
-                "ttid" to "",
+                "ttid" to ttid,
                 "tb_eagleeyex_scm_project" to "",
                 "headers" to headers,
             )

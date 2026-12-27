@@ -110,6 +110,12 @@ class AntOrchard : ModelTask() {
     internal lateinit var orchardChouChouLe: BooleanModelField
     internal lateinit var orchardSpreadManureCountMain: IntegerModelField
     internal lateinit var orchardSpreadManureCountYeb: IntegerModelField
+    internal lateinit var orchardRabbitGain: BooleanModelField
+    internal lateinit var orchardTeamIntimacy: BooleanModelField
+    internal lateinit var orchardLinkCuisine: BooleanModelField
+    internal lateinit var orchardBreakthrough219: BooleanModelField
+    internal lateinit var orchardChangeSeed: BooleanModelField
+    internal lateinit var orchardAdFertilizer: BooleanModelField
 
     private lateinit var assistFriendList: FriendSelectionModelField
 
@@ -131,62 +137,94 @@ class AntOrchard : ModelTask() {
                 "种植模式 | 芭芭农场",
                 PlantModeType.MAIN,
                 PlantModeType.nickNames,
-                "选择优先推进果树、摇钱树或先摇钱树后果树的混合策略。",
+                "选择只给果树施肥、只给摇钱树施肥，或先摇钱树后果树。还需分别设置每日施肥次数。",
             ).also { plantModeField = it },
         )
 
         modelFields.addField(
             BooleanModelField("orchardAutoPlant", "果树 | 自动播种", false)
                 .withPortScope(ConfigPortScope.GENERIC)
-                .withDesc("地块未选种时，自动选择第一个有库存的种子。")
+                .withDesc("果树地块未选种时，从本地区有库存的种子中选择。价值都能比较时选最高的，否则选第一个可用的。")
                 .also { orchardAutoPlant = it },
         )
         modelFields.addField(
             BooleanModelField("orchardGrownRecords", "果树 | 查询种成记录", false)
                 .withPortScope(ConfigPortScope.GENERIC)
-                .withDesc("查询种成与待兑换数量，待兑换水果仍需手动处理。")
+                .withDesc("查看已种成和待兑换的水果数量。不会替你兑换水果。")
                 .also { orchardGrownRecords = it },
         )
         modelFields.addField(
             IntegerModelField("executeInterval", "操作间隔(毫秒)", 500, 500, null)
                 .withDesc(
-                    "单次农场操作之间的等待时间，过小可能增加风控。",
+                    "两次农场操作之间至少等待 500 毫秒。调大会放慢操作速度。",
                 ).also { executeInterval = it },
         )
         modelFields.addField(
             BooleanModelField("receiveSevenDayGift", "七日礼包 | 领取", false)
                 .withDesc(
-                    "自动领取芭芭农场七日礼包奖励。",
+                    "领取七日礼包中当天可领的奖励。",
                 ).also { receiveSevenDayGift = it },
         )
         modelFields.addField(
             BooleanModelField("receiveOrchardTaskAward", "农场任务 | 领奖", false)
                 .withDesc(
-                    "自动领取芭芭农场任务奖励，包括肥料等常规收益。",
+                    "做农场日常、首页游戏和营地任务，领取肥料、乐园奖励并参加助农刮卡。关闭此项不影响单独设置的活动。",
                 ).also { receiveOrchardTaskAward = it },
         )
         modelFields.addField(
             BooleanModelField("orchardChouChouLe", "抽抽乐 | 自动完成与抽奖", false)
-                .withDesc("自动完成农场抽抽乐任务，领取机会并抽奖。")
+                .withDesc("完成抽抽乐任务，领取并使用抽奖机会。想留着手动抽奖时请关闭。")
                 .also { orchardChouChouLe = it },
         )
         modelFields.addField(
             IntegerModelField("orchardSpreadManureCount", "果树 | 每日施肥次数", 0, -1, null)
                 .withDesc(
-                    "每日给果树施肥的次数；施肥可推进成熟并产出庄园食材。-1 表示施肥到当日上限。",
+                    "每天给果树常规施肥的次数。填 0 关闭，填 -1 施肥到当日上限。道具施肥单独控制。",
                 ).also { orchardSpreadManureCountMain = it },
         )
         modelFields.addField(
             IntegerModelField("orchardSpreadManureCountYeb", "摇钱树 | 每日施肥次数", 0, -1, null)
                 .withDesc(
-                    "每日给摇钱树施肥的次数；0 表示不处理摇钱树，-1 表示施肥到当日上限。",
+                    "选择摇钱树或混合模式后生效。填 0 关闭，填 -1 施肥到当日上限。施肥会消耗农场肥料。",
                 ).also { orchardSpreadManureCountYeb = it },
+        )
+
+        modelFields.addField(
+            BooleanModelField("orchardRabbitGain", "兔子自产肥料 | 收取", false)
+                .withDesc("每天 6 点后，兔子自产的肥料存满才收取，每天最多收 8 次。")
+                .also { orchardRabbitGain = it },
+        )
+        modelFields.addField(
+            BooleanModelField("orchardTeamIntimacy", "小队亲密度 | 领取", false)
+                .withDesc("每天 6 点后领取小队已解锁的亲密度礼包，未达到领取条件的留到以后。")
+                .also { orchardTeamIntimacy = it },
+        )
+        modelFields.addField(
+            BooleanModelField("orchardLinkCuisine", "庄园互通美食 | 领取", false)
+                .withDesc("果树每日施肥次数不为 0 时，领取庄园联动美食。若任务尚未完成，会为此给果树施肥一次。")
+                .also { orchardLinkCuisine = it },
+        )
+        modelFields.addField(
+            BooleanModelField("orchardBreakthrough219", "道具施肥 | 自动兑换使用", false)
+                .withDesc("果树剩余施肥机会不超过 1 次时，使用一次 20 次施肥道具，没有就尝试兑换。即使常规施肥设为 0，也会单独执行。")
+                .also { orchardBreakthrough219 = it },
+        )
+        modelFields.addField(
+            BooleanModelField("orchardChangeSeed", "队长换种 | 自动", false)
+                .withDesc("你是队长时，20 元档果树达到 12 级且当前进度至少 30% 后，尝试换成 10 元档中价值最高的可用种子。会改变小队种植目标。")
+                .also { orchardChangeSeed = it },
+        )
+
+        modelFields.addField(
+            BooleanModelField("orchardAdFertilizer", "农场任务 | 广告肥料", false)
+                .withDesc("自动参加扩展广告和施肥礼包广告活动，领取肥料奖励，会占用当天的广告奖励次数。")
+                .also { orchardAdFertilizer = it },
         )
 
         modelFields.addField(
             FriendSelectionModelField("assistFriendList", "助力 | 好友列表")
                 .withDesc(
-                    "仅对选中的好友执行助力流程。",
+                    "只为选中的好友助力。留空不助力，达到当天上限后停止。",
                 ).also { assistFriendList = it },
         )
 
@@ -336,8 +374,12 @@ class AntOrchard : ModelTask() {
                         val seedList = seedsResponse.optString("taobaoData").takeIf { it.isNotBlank() }
                             ?.let(::JSONObject)?.optJSONArray("seedList")
                         val seed = seedList?.let { list ->
-                            (0 until list.length()).mapNotNull { list.optJSONObject(it) }
-                                .firstOrNull { it.optBoolean("hasInventory") && it.optString("seedCode").isNotBlank() }
+                            val available = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+                                .filter { it.optBoolean("hasInventory") && !it.optBoolean("areaRestrict") &&
+                                    it.optString("seedCode").isNotBlank() }
+                            if (available.all { it.optDouble("seedValueNum", -1.0) >= 0.0 }) {
+                                available.maxByOrNull { it.getDouble("seedValueNum") }
+                            } else available.firstOrNull()
                         }
                         if (seed != null) {
                             val seedCode = seed.getString("seedCode")
@@ -346,7 +388,7 @@ class AntOrchard : ModelTask() {
                                 val refreshed = JSONObject(AntOrchardRpcCall.orchardIndex())
                                 val plantInfo = refreshed.optString("taobaoData").takeIf { it.isNotBlank() }
                                     ?.let(::JSONObject)?.optJSONObject("gameInfo")?.optJSONObject("plantInfo")
-                                if (ResChecker.checkRes(TAG, refreshed) && plantInfo?.optJSONObject("seedStage") != null) {
+                                if (ResChecker.checkRes(TAG, refreshed) && plantInfo?.optJSONObject("seedStage")?.optString("seedCode") == seedCode) {
                                     indexJson = refreshed
                                     Log.orchard("播种已确认[${seed.optString("seedTitle", seedCode)}]")
                                 } else {
@@ -575,13 +617,16 @@ class AntOrchard : ModelTask() {
                     return wateredThisCall > 0
                 }
                 val accountInfo = taobaoData.optJSONObject("gameInfo")?.optJSONObject("accountInfo")
-                if (isMain) {
-                    taobaoData.optJSONObject("statistics")?.let { statistics ->
-                        if (statistics.has("dailyAppWateringCount")) {
-                            totalWatered = statistics.optInt("dailyAppWateringCount", 0)
-                            Status.setIntFlagToday(statusKey, totalWatered)
-                        }
+                val beforeDaily = if (isMain) taobaoData.optJSONObject("statistics")
+                    ?.optInt("dailyAppWateringCount", -1)?.takeIf { it >= 0 } else null
+                if (beforeDaily != null) {
+                    if (beforeDaily < totalWatered) {
+                        Log.error(TAG, "$sceneName 首页日累计回退 $totalWatered -> $beforeDaily，本轮停止施肥")
+                        dailyState?.executedActionKeys?.add(statusKey)
+                        return wateredThisCall > 0
                     }
+                    totalWatered = beforeDaily
+                    Status.setIntFlagToday(statusKey, totalWatered)
                 }
                 if (!waterToLimit && totalWatered >= targetLimit) {
                     dailyState?.executedActionKeys?.add(statusKey)
@@ -652,20 +697,10 @@ class AntOrchard : ModelTask() {
                     return wateredThisCall > 0
                 }
 
-                var useBatchSpread = false
-                var actualWaterTimes = 1
-
                 val remainingTarget = if (waterToLimit) Int.MAX_VALUE else (targetLimit - totalWatered).coerceAtLeast(0)
-                val canBatchByTarget = (waterToLimit || remainingTarget >= batchSpreadTimes) &&
-                    maxActions - wateredThisCall >= batchSpreadTimes
-                val batchWateringCost = singleWateringCost * batchSpreadTimes
-
-                if (batchSpreadValid && batchSpreadTimes > 1 && canBatchByTarget &&
-                    availableManureForWatering >= batchWateringCost
-                ) {
-                    useBatchSpread = true
-                    actualWaterTimes = batchSpreadTimes
-                }
+                val useBatchSpread = batchSpreadValid && batchSpreadTimes > 1 &&
+                    remainingTarget >= batchSpreadTimes && maxActions - wateredThisCall >= batchSpreadTimes &&
+                    availableManureForWatering / singleWateringCost >= batchSpreadTimes
 
                 val wua = SecurityBodyHelper.getSecurityBodyData(4).toString()
 
@@ -690,58 +725,42 @@ class AntOrchard : ModelTask() {
                     Log.error(TAG, "$sceneName 施肥受限[classification=BUSINESS_LIMIT resultCode=$resultCode] raw=$spreadJson")
                     return wateredThisCall > 0
                 }
-                if (resultCode != "100") {
+                if (resultCode != "100" || spreadJson.opt("success") == false) {
                     Log.error(TAG, "$sceneName 施肥失败[resultCode=$resultCode] raw=$spreadJson")
                     return wateredThisCall > 0
                 }
 
-                wateredThisCall += actualWaterTimes
-                actualWaterTimes = spreadJson
-                    .optJSONObject("batchSpreadInfo")
-                    ?.takeIf { it.optBoolean("useBatchSpread", false) }
-                    ?.optInt("batchSpreadTimes", actualWaterTimes)
-                    ?.coerceAtLeast(1)
-                    ?: actualWaterTimes
-
-                // 更新计数
-                val spreadTaobaoDataStr = spreadJson.optString("taobaoData")
-                if (spreadTaobaoDataStr.isNotEmpty()) {
-                    val spreadTaobaoData = JSONObject(spreadTaobaoDataStr)
-
-                    val statistics = spreadTaobaoData.optJSONObject("statistics")
-                    val hasServerDailyCount =
-                        isMain && statistics != null && statistics.has("dailyAppWateringCount")
-
-                    totalWatered =
-                        if (hasServerDailyCount) {
-                            statistics?.optInt("dailyAppWateringCount", 0) ?: 0
-                        } else {
-                            totalWatered + actualWaterTimes
-                        }
-
-                    Status.setIntFlagToday(statusKey, totalWatered)
-
-                    var stageText = ""
-                    if (isMain) {
-                        stageText = spreadTaobaoData.optJSONObject("currentStage")?.optString("stageText") ?: ""
-                    } else {
-                        // 尝试从 yebScenePlantInfo 提取进度
-                        val yebInfo = spreadTaobaoData.optJSONObject("yebScenePlantInfo")?.optJSONObject("plantProgressInfo")
-                        if (yebInfo != null) {
-                            val levelProgress = yebInfo.optString("levelProgress", "")
-                            if (levelProgress.isNotEmpty()) {
-                                stageText = "当前进度:$levelProgress%"
-                            }
-                        }
-                    }
-
-                    Log.orchard("施肥💩[$sceneName] $stageText|累计:$totalWatered")
-                } else {
-                    // 兜底逻辑
-                    totalWatered += actualWaterTimes
-                    Status.setIntFlagToday(statusKey, totalWatered)
-                    Log.orchard("施肥💩[$sceneName] 成功|累计:$totalWatered")
+                val spreadData = spreadJson.optString("taobaoData").takeIf { it.isNotBlank() }?.let(::JSONObject)
+                val afterDaily = if (isMain) spreadData?.optJSONObject("statistics")
+                    ?.optInt("dailyAppWateringCount", -1)?.takeIf { it >= 0 } else null
+                val yebResult = if (isMain) null else spreadJson.optJSONObject("yebSceneSpreadResult")
+                val batch = spreadJson.optJSONObject("batchSpreadInfo")
+                // 日累计包含本次调用外的施肥，优先使用回包中的单次结果。
+                val actualWaterTimes = when {
+                    yebResult?.has("spreadTimesOnce") == true -> yebResult.optInt("spreadTimesOnce", -1)
+                    batch?.opt("useBatchSpread") == true -> batch.optInt("batchSpreadTimes", -1)
+                    batch?.opt("useBatchSpread") == false -> 1
+                    afterDaily != null && beforeDaily != null -> afterDaily - beforeDaily
+                    !useBatchSpread && spreadData?.optLong("currentCost") == singleWateringCost -> 1
+                    else -> 0
                 }
+                if (actualWaterTimes <= 0 || afterDaily != null && afterDaily <= totalWatered ||
+                    spreadJson.optString("currentPlantScene", targetScene) != targetScene
+                ) {
+                    Log.error(TAG, "$sceneName 施肥实际次数未确认，停止本轮重复提交 raw=$spreadJson")
+                    TaskExecutionReport.current()?.recordException()
+                    return wateredThisCall > 0
+                }
+                wateredThisCall += actualWaterTimes
+                totalWatered = afterDaily ?: (totalWatered + actualWaterTimes)
+                Status.setIntFlagToday(statusKey, totalWatered)
+                val stageText = if (isMain) {
+                    spreadData?.optJSONObject("currentStage")?.optString("stageText").orEmpty()
+                } else {
+                    yebResult?.optJSONObject("plantProgressInfo")?.optString("levelProgress")
+                        ?.takeIf { it.isNotBlank() }?.let { "当前进度:${it.removeSuffix("%")}%" }.orEmpty()
+                }
+                Log.orchard("施肥💩[$sceneName] $stageText|本次:$actualWaterTimes|累计:$totalWatered")
 
                 if (waterToLimit || totalWatered < targetLimit) {
                     dailyState?.executedActionKeys?.remove(statusKey)
@@ -2879,7 +2898,7 @@ class AntOrchard : ModelTask() {
             }
 
             val awardResponse =
-                if (initialResponse.optBoolean("needManualReceive", false)) {
+                if (initialResponse.optBoolean("needManualReceive") && initialResponse.opt("canCollect") != false) {
                     JSONObject(
                         AntOrchardRpcCall.receiveOrchardVisitAward(
                             diversionSource = "patch9Visit",
@@ -2896,26 +2915,30 @@ class AntOrchard : ModelTask() {
             }
 
             val awardList = awardResponse.optJSONArray("orchardVisitAwardList") ?: JSONArray()
-            var hasAwardReceived = false
+            var confirmed = 0
             for (i in 0 until awardList.length()) {
                 val award = awardList.optJSONObject(i) ?: continue
-                val awardCount = award.optInt("awardCount", 0)
-                val awardDesc = award.optString("awardDesc")
-                Log.orchard("回访奖励[$awardDesc] $awardCount g肥料")
-                hasAwardReceived = true
+                val awardCount = award.optInt("awardCount")
+                if (awardCount <= 0 || award.opt("success") == false ||
+                    awardResponse.optBoolean("needManualReceive") || awardResponse.optBoolean("canCollect")
+                ) continue
+                Log.orchard("回访奖励[${award.optString("awardDesc")}] $awardCount g肥料")
+                confirmed++
             }
-            if (hasAwardReceived) {
+            if (confirmed > 0 && confirmed == awardList.length()) {
                 Status.setFlagToday(StatusFlags.FLAG_ANTORCHARD_WIDGET_DAILY_AWARD)
                 Log.orchard("回访奖励领取完成")
-            } else if (awardResponse.opt("canCollect") == false &&
+            } else if (awardList.length() == 0 && awardResponse.opt("canCollect") == false &&
                 awardResponse.opt("needManualReceive") == false &&
                 awardResponse.has("manureCount") && awardResponse.optInt("manureCount", -1) == 0) {
                 Status.setFlagToday(StatusFlags.FLAG_ANTORCHARD_WIDGET_DAILY_AWARD)
                 Log.orchard("回访奖励已无待领取余额")
             } else {
                 Log.error(TAG, "回访奖励状态未确认 raw=$awardResponse")
+                TaskExecutionReport.current()?.recordException()
             }
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
             Log.printStackTrace(TAG, "receiveOrchardVisitAward err:", t)
         }
     }
@@ -3329,39 +3352,48 @@ class AntOrchard : ModelTask() {
                     Log.orchard("农场助力⏭️[${UserMap.getMaskName(uid)}]今日关系已判定无效，跳过")
                     continue
                 }
-                val shareId =
-                    Base64.encodeToString(
-                        ("$uid-${RandomUtil.getRandomInt(5)}ANTFARM_ORCHARD_SHARE_P2P").toByteArray(),
-                        Base64.NO_WRAP,
-                    )
-                val str = AntOrchardRpcCall.achieveBeShareP2P(shareId)
-                val jsonObject = JSONObject(str)
                 val name = UserMap.getMaskName(uid)
+                try {
+                    val shareId =
+                        Base64.encodeToString(
+                            ("$uid-${RandomUtil.getRandomInt(5)}ANTFARM_ORCHARD_SHARE_P2P").toByteArray(),
+                            Base64.NO_WRAP,
+                        )
+                    val str = AntOrchardRpcCall.achieveBeShareP2P(shareId)
+                    val jsonObject = JSONObject(str)
 
-                if (!ResChecker.checkRes(TAG, str)) {
-                    val code = jsonObject.optString("code")
-                    if (code == "600000027") {
-                        Log.orchard("农场助力💪今日助力他人次数上限")
-                        Status.antOrchardAssistFriendToday()
-                        return
-                    }
-                    if (code == "600000031") {
-                        Log.orchard("农场助力💪邀请过于频繁，停止今日助力以避免风控")
-                        Status.antOrchardAssistFriendToday()
-                        return
-                    }
-                    if (code == "600000010") {
-                        Status.setFlagToday(StatusFlags.FLAG_ANTORCHARD_ASSIST_RELATION_INVALID_PREFIX + uid)
-                        Log.orchard("农场助力⏭️[$name]人传人邀请关系不存在，已记录为今日跳过")
+                    if (!ResChecker.checkRes(TAG, str)) {
+                        val code = jsonObject.optString("code")
+                        if (code == "600000027") {
+                            Log.orchard("农场助力💪今日助力他人次数上限")
+                            Status.antOrchardAssistFriendToday()
+                            return
+                        }
+                        if (code == "600000031") {
+                            Log.orchard("农场助力💪邀请过于频繁，停止今日助力以避免风控")
+                            Status.antOrchardAssistFriendToday()
+                            return
+                        }
+                        if (code == "600000010") {
+                            Status.setFlagToday(StatusFlags.FLAG_ANTORCHARD_ASSIST_RELATION_INVALID_PREFIX + uid)
+                            Log.orchard("农场助力⏭️[$name]人传人邀请关系不存在，已记录为今日跳过")
+                            continue
+                        }
+                        TaskExecutionReport.current()?.recordException()
+                        Log.error(TAG, "农场助力😔失败[$name]${jsonObject.optString("desc")}")
                         continue
                     }
-                    Log.error(TAG, "农场助力😔失败[$name]${jsonObject.optString("desc")}")
-                    continue
+                    Log.orchard("农场助力💪[助力:$name]")
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+                    TaskExecutionReport.current()?.recordException()
+                    Log.error(TAG, "农场助力😔异常[$name]${t.message ?: t.javaClass.simpleName}")
+                    Log.printStackTrace(TAG, "orchardAssistFriend err:", t)
                 }
-                Log.orchard("农场助力💪[助力:$name]")
             }
-            Status.antOrchardAssistFriendToday()
+            // 本轮没有明确达到上限或触发频繁限制，不写入当日完成；好友当天后续发来求助时仍可在下一轮处理。
         } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
             Log.printStackTrace(TAG, "orchardAssistFriend err:", t)
         }
     }

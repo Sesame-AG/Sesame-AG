@@ -2,6 +2,7 @@ package io.github.aoguai.sesameag.task.antOrchard
 
 import io.github.aoguai.sesameag.hook.RequestManager
 import io.github.aoguai.sesameag.hook.ApplicationHook
+import io.github.aoguai.sesameag.hook.internal.MtopTaskCall
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.rpc.RpcDailyCircuit
 import io.github.aoguai.sesameag.hook.rpc.capture.RpcTrafficCapture
@@ -630,6 +631,147 @@ object AntOrchardRpcCall {
             "com.alipay.antiep.achieveBeShareP2P",
             "[{\"requestType\":\"NORMAL\",\"sceneCode\":\"ANTFARM_ORCHARD_SHARE_P2P\",\"shareId\":\"$shareId\",\"source\":\"share\",\"version\":\"$VERSION\"}]",
         )
+
+    private const val TAOBAO_REFERER = "https://pages-fast.m.taobao.com/wow/z/hdwk/farm-ssr/tmfarm"
+    private const val ORCHARD_EXTRA_VERSION = "20260721.01"
+    private const val ORCHARD_EXTRA_SOURCE = "ch_appcenter__chsub_9patch"
+    private const val TAOBAO_TTID = "1568860058617@taobao_android_10.62.10"
+
+    private fun mtop(api: String, data: JSONObject, usePost: Boolean = false, onInvoked: () -> Unit = {}): String =
+        MtopTaskCall.call(api, data, TAOBAO_REFERER, usePost = usePost, ttid = TAOBAO_TTID, onInvoked = onInvoked)
+
+    fun orchardLazyIndexForCuisine(): String = RequestManager.requestString(
+        "com.alipay.antorchard.orchardLazyIndex",
+        "[{\"appMode\":\"normal\",\"canAddHome\":false,\"currentPlantScene\":\"main\"," +
+            "\"diversionSource\":\"DEFAULT\",\"hasWaitExchange\":false," +
+            "\"requestType\":\"NORMAL\",\"sceneCode\":\"ORCHARD\"," +
+            "\"source\":\"ZHUANGYUAN_QIPAO_GJSL\",\"version\":\"$VERSION\"}]",
+    )
+
+    fun spreadManureForCuisine(wua: String): String {
+        val wuaField = if (wua.isBlank()) "" else ",\"wua\":\"$wua\""
+        return RequestManager.requestString(
+            "com.alipay.antfarm.orchardSpreadManure",
+            "[{\"plantScene\":\"main\",\"requestType\":\"NORMAL\",\"sceneCode\":\"ORCHARD\"," +
+                "\"source\":\"ZHUANGYUAN_QIPAO_GJSL\",\"useBatchSpread\":false," +
+                "\"version\":\"$VERSION\"$wuaField}]",
+        )
+    }
+
+    fun orchardExtraSet(bizCode: String, bizParam: JSONObject, onInvoked: () -> Unit = {}): String {
+        val data = JSONObject().put("sceneCode", "FUGUO").put("bizCode", bizCode)
+            .put("bizParam", bizParam.toString())
+        return mtop("mtop.tmall.farm.orchard.extra.set", data, onInvoked = onInvoked)
+    }
+
+    fun orchardExtraGet(onInvoked: () -> Unit = {}): String {
+        val data = JSONObject().put("from", "entry").put("requestType", "NORMAL")
+            .put("sceneCode", "FUGUO").put("source", ORCHARD_EXTRA_SOURCE)
+            .put("version", ORCHARD_EXTRA_VERSION)
+        return mtop("mtop.tmall.farm.orchard.extra.get", data, onInvoked = onInvoked)
+    }
+
+    fun orchardExtraCollect(onInvoked: () -> Unit = {}): String {
+        val data = JSONObject().put("requestType", "NORMAL").put("sceneCode", "ORCHARD")
+            .put("source", ORCHARD_EXTRA_SOURCE).put("version", ORCHARD_EXTRA_VERSION)
+        return mtop("mtop.tmall.farm.orchard.extra.set.security", data, onInvoked = onInvoked)
+    }
+
+    fun orchardTeamTaskInfo(scene: String = "FUGUO", post: Boolean = false, onInvoked: () -> Unit = {}): String {
+        val data = JSONObject().put("plantMode", "team").put("requestType", "NORMAL")
+            .put("sceneCode", scene).put("source", ORCHARD_EXTRA_SOURCE).put("version", ORCHARD_EXTRA_VERSION)
+        return mtop("mtop.tmall.farm.orchard.team.getTeamTaskInfo", data, usePost = post, onInvoked = onInvoked)
+    }
+
+    fun orchardTeamRewardIntimacy(scene: String = "FUGUO", post: Boolean = false, onInvoked: () -> Unit = {}): String {
+        val data = JSONObject().put("plantMode", "team").put("requestType", "NORMAL")
+            .put("sceneCode", scene).put("source", ORCHARD_EXTRA_SOURCE).put("version", ORCHARD_EXTRA_VERSION)
+        return mtop("mtop.tmall.farm.orchard.team.rewardTeamIntimacy", data, usePost = post, onInvoked = onInvoked)
+    }
+
+    fun exchangeOrchardItem(strategyCode: String, benefitCode: String, onInvoked: () -> Unit = {}): String {
+        val extra = JSONObject().put("reason", "exchange_farm_item")
+        val data = JSONObject().put("sceneCode", "FUGUO").put("strategyCode", strategyCode)
+            .put("channel", "lafite_babafarm_beibao").put("asac", "")
+            .put("selectedBenefitCode", benefitCode).put("extraData", extra.toString())
+        return mtop("mtop.latour2.strategy.issue", data, onInvoked = onInvoked)
+    }
+
+    fun queryOrchardItem(itemCode: String, instanceId: String, onInvoked: () -> Unit = {}): String {
+        val bizParam = JSONObject().put("action", "queryItem").put("itemCode", itemCode).put("itemId", instanceId)
+        return orchardExtraSet("farmItem", bizParam, onInvoked)
+    }
+
+    fun useOrchardItemWatering(itemId: String, times: Int, onInvoked: () -> Unit = {}): String {
+        val extra = JSONObject().put("itemId", itemId)
+        val data = JSONObject().put("sceneCode", "FUGUO").put("asac", "2A19C16IJIE4Y2W1JV7FR3")
+            .put("from", "tmall_farm_shouye").put("bizType", "").put("bizToken", "")
+            .put("extraParams", extra.toString()).put("waterTimes", times.toString())
+        return mtop("mtop.tmall.farm.orchard.plant.watering", data, onInvoked = onInvoked)
+    }
+
+    fun queryOrchardBag(onInvoked: () -> Unit = {}): String {
+        val bizParam = JSONObject().put("action", "queryBagInfo").put("resetTip", false)
+        return orchardExtraSet("farmItem", bizParam, onInvoked)
+    }
+
+    fun changeSeedList(deliveryCode: String, onInvoked: () -> Unit = {}): String {
+        val bizParam = JSONObject().put("sceneCode", "FUGUO").put("pvuuid", System.currentTimeMillis())
+            .put("deliveryCode", deliveryCode).put("page", 0)
+        val data = JSONObject().put("sceneCode", "FUGUO").put("bizType", "plantTree.changeSeedList")
+            .put("bizParam", bizParam.toString())
+        return mtop("mtop.tmall.farm.commonapi.get", data, onInvoked = onInvoked)
+    }
+
+    fun changeSeedApi(bizType: String, seedCode: String, plantId: String = "SP_2025", onInvoked: () -> Unit = {}): String {
+        val bizParam = JSONObject().put("sceneCode", "FUGUO").put("plantId", plantId)
+            .put("hdFrom", "tmall_farm_shouye").put("seedCode", seedCode).put("plantType", "ITEM")
+        val data = JSONObject().put("sceneCode", "FUGUO").put("bizType", bizType)
+            .put("bizParam", bizParam.toString())
+        return mtop("mtop.tmall.farm.commonapi.get", data, onInvoked = onInvoked)
+    }
+
+    private const val AD_INTERACTION_SOURCE = "staticLinkFeed"
+    private const val XLIGHT_AD_SDK_VERSION = "4.31.4"
+    private const val XLIGHT_AD_UNION_APP_ID = "2060090000304921"
+    private const val XLIGHT_AD_PAGE_FROM = "ch_url-https://render.alipay.com/p/yuyan/180020010001263018/game.html"
+    private const val XLIGHT_AD_PAGE_URL = "https://render.alipay.com/p/yuyan/180020010001256918/multi-stage-task.html?caprMode=sync"
+
+    fun createAdInteraction(spaceCode: String): String = RequestManager.requestString(
+        "com.alipay.adtask.biz.mobilegw.service.interaction.create",
+        "[{\"source\":\"$AD_INTERACTION_SOURCE\",\"spaceCode\":\"$spaceCode\"}]",
+    )
+
+    fun finishAdInteraction(playBizId: String): String = RequestManager.requestString(
+        "com.alipay.adtask.biz.mobilegw.service.interaction.finish",
+        "[{\"playBizId\":\"$playBizId\",\"source\":\"$AD_INTERACTION_SOURCE\"}]",
+    )
+
+    fun xlightPluginFeeds(spaceCode: String): String {
+        val positionRequest = JSONObject().put("extMap", JSONObject()).put("referInfo", JSONObject())
+            .put("searchInfo", JSONObject()).put("spaceCode", spaceCode)
+        val sdkPageInfo = JSONObject().put("adComponentType", "FEEDS")
+            .put("adComponentVersion", XLIGHT_AD_SDK_VERSION).put("enableFusion", true)
+            .put("networkType", "WIFI").put("pageFrom", XLIGHT_AD_PAGE_FROM).put("pageNo", 1)
+            .put("pageUrl", "$XLIGHT_AD_PAGE_URL&spaceCodeFeeds=$spaceCode&usePlayLink=true")
+            .put("session", "u_sf1fe_" + java.lang.Long.toHexString(System.currentTimeMillis()))
+            .put("unionAppId", XLIGHT_AD_UNION_APP_ID).put("usePlayLink", "true")
+            .put("xlightRuntimeSDKversion", XLIGHT_AD_SDK_VERSION).put("xlightSDKType", "h5")
+            .put("xlightSDKVersion", XLIGHT_AD_SDK_VERSION)
+        val req = JSONObject().put("positionRequest", positionRequest).put("sdkPageInfo", sdkPageInfo)
+        return RequestManager.requestString(
+            "com.alipay.adexchange.ad.facade.xlightPlugin", JSONArray().put(req).toString(),
+        )
+    }
+
+    fun finishAdInteractionEvent(playBizId: String, iepTaskType: String, playEventInfo: JSONObject): String {
+        val extendInfo = JSONObject().put("iepTaskSceneCode", "").put("iepTaskType", iepTaskType)
+        val req = JSONObject().put("extendInfo", extendInfo).put("playBizId", playBizId)
+            .put("playEventInfo", playEventInfo).put("source", AD_INTERACTION_SOURCE)
+        return RequestManager.requestString(
+            "com.alipay.adtask.biz.mobilegw.service.interaction.finish", JSONArray().put(req).toString(),
+        )
+    }
 
     // 摇钱树收余额奖励
     fun moneyTreeTrigger(): String =
