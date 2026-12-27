@@ -452,8 +452,15 @@ data object AntFarmFamily {
                     return
                 }
 
-                // 未选择家庭互动时，保留下方一次任务处理和奖励回查即可。
-                if (!familyOptions.value.isNullOrEmpty()) runFamilyTaskFlow(taskState)
+                // 只有本次可能发生家庭互动时才需要前后各查一次。睡眠等单独调度的选项不触发预读。
+                val mayInteract = hasFamilyOption(familyOptions,
+                    "familyDonateStep", "shareToFriends", "inviteFriendVisitFamily", "ExchangeFamilyDecoration",
+                ) || assignFamilyMemberInfo != null && hasFamilyOption(familyOptions, "assignRights") ||
+                    hasFamilyOption(familyOptions, "feedFamilyAnimal") && familyAnimals.length() > 0 &&
+                        !enterRes.optBoolean("feedFriendLimit") && !Status.hasFlagToday(StatusFlags.FLAG_FARM_FEED_FRIEND_LIMIT) ||
+                    hasFamilyOption(familyOptions, "eatTogetherConfig") && eatTogetherConfig.length() > 0 ||
+                    hasFamilyOption(familyOptions, "deliverMsgSend") && familyUserIds.isNotEmpty()
+                if (mayInteract) runFamilyTaskFlow(taskState)
                 if (assignFamilyMemberInfo != null &&
                     hasFamilyOption(familyOptions, "assignRights")
                 ) {
@@ -1088,49 +1095,47 @@ data object AntFarmFamily {
         try {
             val preferStock = AntFarm.instance?.specialFoodSelection?.value == 1
             var pageNo = 1
-            val cuisines = JSONArray()
+            val candidates = mutableListOf<FamilyCuisineCandidate>()
+            val seenCuisineIds = mutableSetOf<String>()
+            var totalAvailableCount = 0
             do {
-                val jo = JSONObject(AntFarmRpcCall.queryRecentFarmFood(queryNum, if (preferStock) pageNo else null))
+                val jo = JSONObject(AntFarmRpcCall.queryRecentFarmFood(pageNo))
                 if (!ResChecker.checkRes(TAG, jo)) {
                     Log.error(TAG, "家庭美食库存查询失败 pageNo=$pageNo raw=$jo")
                     return null
                 }
                 val page = jo.optJSONArray("cuisines") ?: return null
-                for (index in 0 until page.length()) cuisines.put(page.getJSONObject(index))
-                if (!preferStock || !jo.optBoolean("hasMore", false)) break
-                if (page.length() == 0) {
-                    Log.error(TAG, "家庭美食分页为空但仍有后续页 pageNo=$pageNo raw=$jo")
+                val previousSize = seenCuisineIds.size
+                for (i in 0 until page.length()) {
+                    val cuisine = page.optJSONObject(i) ?: continue
+                    val cuisineId =
+                        sequenceOf(
+                            cuisine.optString("cuisineId"),
+                            cuisine.optString("cuisineNo"),
+                            cuisine.optString("id"),
+                        ).firstOrNull { it.isNotBlank() } ?: continue
+                    if (!seenCuisineIds.add(cuisineId) || cuisine.optString("cookbookId").startsWith("AIKitchen")) continue
+                    val availableCount = cuisine.optInt("count", 0)
+                    if (availableCount <= 0) continue
+                    totalAvailableCount += availableCount
+                    candidates.add(
+                        FamilyCuisineCandidate(
+                            cuisine = cuisine,
+                            cuisineId = cuisineId,
+                            availableCount = availableCount,
+                            // 仅使用 useFarmFood 回查已学习的收益；未知收益不按零进度猜测。
+                            knownEggProduce = AntFarm.instance?.getKnownSpecialFoodProduce(cuisineId),
+                        ),
+                    )
+                }
+                if (!jo.optBoolean("hasMore") || !preferStock && totalAvailableCount >= queryNum) break
+                if (seenCuisineIds.size == previousSize) {
+                    Log.error(TAG, "家庭美食分页无新菜品但仍有后续页 pageNo=$pageNo raw=$jo")
                     return null
                 }
                 pageNo++
             } while (!ApplicationHookConstants.isOffline())
-            val candidates =
-                buildList {
-                    for (i in 0 until cuisines.length()) {
-                        val cuisine = cuisines.optJSONObject(i) ?: continue
-                        if (cuisine.optString("cookbookId").startsWith("AIKitchen")) continue
-                        val cuisineId =
-                            sequenceOf(
-                                cuisine.optString("cuisineId"),
-                                cuisine.optString("cuisineNo"),
-                                cuisine.optString("id"),
-                            ).firstOrNull { it.isNotBlank() } ?: continue
-                        val availableCount = cuisine.optInt("count", 0)
-                        if (availableCount <= 0) {
-                            continue
-                        }
-                        add(
-                            FamilyCuisineCandidate(
-                                cuisine = cuisine,
-                                cuisineId = cuisineId,
-                                availableCount = availableCount,
-                                // 仅使用 useFarmFood 回查已学习的收益；未知收益不按零进度猜测。
-                                knownEggProduce = AntFarm.instance?.getKnownSpecialFoodProduce(cuisineId),
-                            ),
-                        )
-                    }
-                }
-            val totalAvailableCount = candidates.sumOf { it.availableCount }
+            if (ApplicationHookConstants.isOffline()) return null
             if (totalAvailableCount < queryNum) {
                 Log.farm("家庭任务🏠请客#服务端可选美食库存不足，需要${queryNum}份，缺少${queryNum - totalAvailableCount}份")
                 return null

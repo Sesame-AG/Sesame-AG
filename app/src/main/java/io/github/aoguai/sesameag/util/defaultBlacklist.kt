@@ -91,6 +91,7 @@ private val farmDefaultBlacklist =
         "MYZY_pay_IPccl_bwxrk", // IP 抽抽乐，需充值并消费
         "MYZY_pay_xjsl_yblb", // 游戏充值任务，需真实支付
         "MYZY_pay_xjsl_xddq", // 限时游戏充值得240克饲料
+        "MYZY_pay_xjsl_jhwg", // 限时游戏充值得240克饲料
         "MYZY_pay_xjsl_qyj", // 玩青云诀充值任意金额
         "AI_KITCHEN_PAY_YBLB", // 游戏充值任务，需真实支付
         "AI_KITCHEN_PAY_QYJZFM", // 青云诀之伏魔充值≥6元

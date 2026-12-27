@@ -6,6 +6,7 @@ import io.github.aoguai.sesameag.data.Status
 import io.github.aoguai.sesameag.data.StatusFlags
 import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.ExchangeOptionsRefreshBridge
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.TaskStatus
 import io.github.aoguai.sesameag.task.common.DeferredReason
 import io.github.aoguai.sesameag.task.common.TaskFlowActionResult
@@ -34,6 +35,7 @@ import io.github.aoguai.sesameag.util.TaskBlacklist
 import io.github.aoguai.sesameag.util.maps.UserMap
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 import kotlin.math.max
 
 /**
@@ -226,6 +228,7 @@ class ChouChouLe {
 
             return allFinished
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.printStackTrace("chouchoule err:", t)
             return false
         }
@@ -250,7 +253,7 @@ class ChouChouLe {
             if (!receiveOnly) {
                 runCatching {
                     AntFarmRpcCall.refinedOperation("DRAW_MACHINE", "antfarm_villa", "RPC")
-                }
+                }.onFailure { if (it is CancellationException || it is InterruptedException) throw it }
             }
             var currentTasks = emptyMap<TaskFlowItem, TaskInfo>()
             tasksCompleted = TaskFlowEngine(object : TaskFlowAdapter {
@@ -313,7 +316,10 @@ class ChouChouLe {
                 override fun logError(message: String) = Log.error(TAG, message)
             }, roundSleepMs = 255L, executionState = executionState).run().completed
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             val taskName = if (drawType == "ipDraw") "IP抽抽乐" else "日常抽抽乐"
+            TaskExecutionReport.current()?.ensureCurrent()
+            TaskExecutionReport.current()?.recordException()
             Log.printStackTrace("doChouchoule err:", t)
             Log.error(TAG, "${taskName}任务流处理异常，保留任务重试，继续独立抽奖余额处理")
         }
@@ -324,6 +330,7 @@ class ChouChouLe {
             return false
         }
 
+        TaskExecutionReport.current()?.ensureCurrent()
         if (receiveOnly) return tasksCompleted
 
         // 执行抽奖
@@ -377,7 +384,8 @@ class ChouChouLe {
             if (drawTimes != 0) return false
 
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             false
         }
     }
@@ -397,6 +405,7 @@ class ChouChouLe {
             }
             parseTasks(farmTaskList)
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.printStackTrace(TAG, "${taskName}任务列表解析失败:", t)
             null
         }
@@ -633,7 +642,8 @@ class ChouChouLe {
                     if (!ResChecker.checkRes(TAG, refreshed)) return false
                     val afterTimes = extractDrawTimes(refreshed)
                     if (afterTimes < 0 || afterTimes >= remainingTimes) {
-                        Log.farm("IP抽抽乐响应成功但余额未确认减少，本轮停止抽奖")
+                        Log.error(TAG, "IP抽抽乐响应成功但余额未确认减少，本轮停止抽奖")
+                        TaskExecutionReport.current()?.recordException()
                         return false
                     }
                     remainingTimes = afterTimes
@@ -644,6 +654,7 @@ class ChouChouLe {
             }
             return allSuccess
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.printStackTrace("handleIpDraw err:", t)
             return false
         }
@@ -713,18 +724,18 @@ class ChouChouLe {
                 )
                 val afterTimes = extractDrawTimes(refreshed)
                 if (afterTimes < 0 || afterTimes >= remainingTimes) {
-                    Log.farm("日常抽抽乐响应成功但余额未确认减少，本轮停止抽奖")
-                    return TaskFlowActionResult.defer(
-                        DeferredReason.PREREQUISITE_PENDING,
-                        message = "抽奖扣减尚未确认，等待任务状态回查",
-                        refreshAfterAction = true,
-                    )
+                    Log.error(TAG, "日常抽抽乐响应成功但余额未确认减少，本轮停止抽奖")
+                    TaskExecutionReport.current()?.recordException()
+                    return TaskFlowActionResult.failure(
+                        TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = "抽奖扣减尚未确认",
+                    ).copy(submissionStarted = true)
                 }
                 drawnTimes += batchCount
                 remainingTimes = afterTimes
             }
             return TaskFlowActionResult.success(progressChanged = drawnTimes > 0)
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.printStackTrace("handleDailyDraw err:", t)
             return TaskFlowActionResult.failure(
                 TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW, message = t.message.orEmpty(),
@@ -759,6 +770,7 @@ class ChouChouLe {
                 return true
             }
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.printStackTrace("drawPrize err:", t)
         }
         return false
@@ -776,6 +788,7 @@ class ChouChouLe {
             val activityId = activity.optString("activityId")
             if (activityId.isNotBlank()) batchExchangeRewards(activityId, activity.optLong("endTime", 0))
         } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
             Log.printStackTrace(TAG, "IP兑换待办查询失败", t)
         }
     }
@@ -887,6 +900,7 @@ class ChouChouLe {
                                 ),
                             )
                         }.onFailure {
+                            if (it is CancellationException || it is InterruptedException) throw it
                             Log.printStackTrace(TAG, "IP抽抽乐兑换异常", it)
                         }.getOrNull() ?: break
 
@@ -910,7 +924,10 @@ class ChouChouLe {
                     val beforeExchangeItem = currentItem
                     val refreshedSnapshot = runCatching {
                         loadIpDrawMallSnapshot(IpDrawActivity(activityId, endTime), liveRead = true)
-                    }.onFailure { Log.printStackTrace(TAG, "IP抽抽乐兑换后回查失败", it) }.getOrNull()
+                    }.onFailure {
+                        if (it is CancellationException || it is InterruptedException) throw it
+                        Log.printStackTrace(TAG, "IP抽抽乐兑换后回查失败", it)
+                    }.getOrNull()
                     if (refreshedSnapshot == null) {
                         Log.farm("[自动兑换]: 已调用兑换但未回查确认 [${currentItem.name}] | ${formatIpDrawRpcResult(exchangeJo)}")
                         break
@@ -946,6 +963,7 @@ class ChouChouLe {
             }
             Log.farm("IP抽抽乐商店任务已处理完毕")
         } catch (e: Exception) {
+            if (e is CancellationException || e is InterruptedException) throw e
             Log.printStackTrace(TAG, "自动兑换异常", e)
         }
     }
@@ -996,7 +1014,7 @@ class ChouChouLe {
         val latest =
             runCatching {
                 JSONObject(AntFarmRpcCall.queryDrawMachineActivity_New("ipDrawMachine", "dailyDrawMachine"))
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException || it is InterruptedException) throw it }.getOrNull()
         if (latest != null && ResChecker.checkRes(TAG, latest)) {
             latest.optJSONObject("drawMachineActivity")?.let { activity ->
                 val activityId = activity.optString("activityId").trim()
@@ -1047,6 +1065,7 @@ class ChouChouLe {
                     JSONObject(AntFarmRpcCall.getItemList(activity.activityId, pageSize, startIndex))
                 }
             }.onFailure {
+                if (it is CancellationException || it is InterruptedException) throw it
                 Log.printStackTrace(TAG, "queryIpDrawMallSnapshot err:", it)
             }.getOrNull() ?: return null
 
@@ -1110,6 +1129,7 @@ class ChouChouLe {
             runCatching {
                 JSONObject(AntFarmRpcCall.getIpDrawMallItemDetail(item.spuId))
             }.onFailure {
+                if (it is CancellationException || it is InterruptedException) throw it
                 Log.printStackTrace(TAG, "queryIpDrawMallItemDetail err:", it)
             }.getOrNull() ?: return null
 

@@ -257,6 +257,35 @@ object AntFarmRpcCall {
         return requestString("com.alipay.antfarm.donation", JSONArray().put(args).toString())
     }
 
+    @JvmStatic
+    fun celebrateDonation(activityId: String, bizNo: String, donationUserRecordId: String): String {
+        val args = JSONObject().apply {
+            put("activityId", activityId)
+            put("bizNo", bizNo)
+            put("donationUserRecordId", donationUserRecordId)
+            put("ornamentSwitch", false)
+            put("recordId", "undefined")
+            put("requestType", "RPC")
+            put("sceneCode", "NORMAL")
+            put("source", "H5")
+        }
+        return requestString("com.alipay.antfarm.donation.celebrate", JSONArray().put(args).toString())
+    }
+
+    @JvmStatic
+    fun queryDollDonationActivityProgress(): String = requestString(
+        "com.alipay.antfarm.queryDollDonationActivityProgress",
+        JSONArray().put(JSONObject().put("requestType", "NORMAL").put("sceneCode", "ANTFARM")
+            .put("source", "H5").put("version", VERSION)).toString(),
+    )
+
+    @JvmStatic
+    fun queryAntfarmDoll(dollId: String, userId: String): String = requestString(
+        "com.alipay.antfarm.queryAntfarmDoll",
+        JSONArray().put(JSONObject().put("dollId", dollId).put("requestType", "NORMAL")
+            .put("sceneCode", "ANTFARM").put("source", "H5").put("userId", userId)).toString(),
+    )
+
     fun getSoldByProjectInfo(projectId: String): String = requestString(
         "com.alipay.antfarm.getSoldByProjectInfo",
         JSONArray().put(JSONObject().put("projectId", projectId).put("requestType", "NORMAL")
@@ -1735,10 +1764,9 @@ object AntFarmRpcCall {
     }
 
     @JvmStatic
-    fun queryRecentFarmFood(queryNum: Int, pageNo: Int? = null): String {
+    fun queryRecentFarmFood(pageNo: Int): String {
         val args = JSONObject().put("requestType", "NORMAL").put("sceneCode", "ANTFARM").put("source", "H5")
-        if (pageNo == null) args.put("queryNum", queryNum)
-        else args.put("pageNo", pageNo).put("pageSize", 10)
+        args.put("pageNo", pageNo).put("pageSize", 10)
         return requestString("com.alipay.antfarm.queryRecentFarmFood", JSONArray().put(args).toString())
     }
 

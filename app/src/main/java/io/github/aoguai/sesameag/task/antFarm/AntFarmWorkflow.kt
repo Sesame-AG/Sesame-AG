@@ -42,11 +42,12 @@ internal suspend fun AntFarm.runFarmTaskWorkflow(
     userId: String?,
 ): TaskFlowRunResult {
     // 开启日常任务时，紧接着的大厨任务流本身会先处理待领食材。
-    receiveFarmAwards(includeKitchen = doFarmTask?.value != true)
+    var foodTasks: JSONObject? = null
+    receiveFarmAwards(includeKitchen = doFarmTask?.value != true) { foodTasks = it }
     if (ApplicationHookConstants.isOffline()) {
         return TaskFlowRunResult(completed = false, progressed = false, stopped = false, rounds = 0, interrupted = true)
     }
-    val result = triggerFarmTaskIfNeeded(tc)
+    val result = triggerFarmTaskIfNeeded(tc, initialResponse = foodTasks)
     if (ApplicationHookConstants.isOffline()) return result.copy(interrupted = true)
     runFarmResourceWork(includeGames = false, dailyTasksScanned = true)
     tc.countDebug("照料、厨房与独立小游戏")
@@ -84,6 +85,8 @@ internal suspend fun AntFarm.runFarmTaskWorkflow(
     }
     runFarmPriorityDonations(userId)
     tc.countDebug("每日捐蛋")
+    // 套装有独立的活动列表，补蛋和捐蛋的重入不应触发整套分页查询。
+    if (!ApplicationHookConstants.isOffline()) runOrdinaryOrnamentTasks()
     if (loveChickenGathering?.value == true && !ApplicationHookConstants.isOffline()) {
         runLoveChickenGatheringWorkflow()
         tc.countDebug("爱心鸡结号")
@@ -131,8 +134,6 @@ internal suspend fun AntFarm.runFarmPriorityDonations(userId: String? = UserMap.
             Log.farm("可用爱心蛋不足，跳过普通每日捐蛋：当前${harvestBenevolenceScore}颗，需要${amount}颗")
         }
     }
-
-    if (!ApplicationHookConstants.isOffline()) runOrdinaryOrnamentTasks()
 }
 
 private fun AntFarm.donateSunflowerSeeds() {
@@ -254,9 +255,6 @@ internal suspend fun AntFarm.runFarmSocialWorkflow(
 
     feedFriend()
     tc.countDebug("帮好友喂鸡")
-    if (family?.value == true && snackExchangeTiming?.value == 0) {
-        AntFarmFamily.familyClaimRewardList(allowSnackExchange = true)
-    }
 
     if (notifyFriend?.value == true) {
         notifyFriend()
@@ -270,7 +268,7 @@ internal suspend fun AntFarm.runFarmSocialWorkflow(
 
     if (enableChouchoule?.value == true) {
         tc.countDebug("抽抽乐")
-        ChouChouLe().run(this, allowSnackExchange = snackExchangeTiming?.value == 0)
+        ChouChouLe().run(this)
         handleMultiStageTasksLoop()
         refreshFarmStatus("抽抽乐流程后")
     }
@@ -301,11 +299,21 @@ internal suspend fun AntFarm.runFarmFinalizeWorkflow(
         tc.stop()
         return
     }
-    runDueFarmWork()
+    runDueFarmWork(allowSnackExchange = false)
     val allowSnackExchangeAtEnd = snackExchangeTiming?.value == 0
     runFarmResourceWork(includeGames = true, allowSnackExchangeAtEnd = allowSnackExchangeAtEnd)
+    if (allowSnackExchangeAtEnd && !ApplicationHookConstants.isOffline()) {
+        if (family?.value == true) AntFarmFamily.familyClaimRewardList(allowSnackExchange = true)
+        if (enableChouchoule?.value == true && !ApplicationHookConstants.isOffline()) {
+            ChouChouLe().chouchoule(allowSnackExchange = true, receiveOnly = true)
+        }
+    }
     if (drawLotteryPlus(allowSnackExchange = allowSnackExchangeAtEnd)) {
-        runFarmResourceWork(includeGames = false, allowSnackExchangeAtEnd = allowSnackExchangeAtEnd)
+        if ("makeSnack" in farmTaskExecutionState.executedActionKeys) {
+            receiveFarmAwards(includeKitchen = false)
+        } else {
+            runFarmResourceWork(includeGames = false, allowSnackExchangeAtEnd = allowSnackExchangeAtEnd)
+        }
     }
     if (!ApplicationHookConstants.isOffline()) {
         refreshFarmStatus("家庭、抽奖、宝箱和兑换后补蛋")
@@ -361,7 +369,8 @@ internal suspend fun AntFarm.runFarmResourceWork(
     if (ApplicationHookConstants.isOffline()) return false
     var farmTasks: JSONObject? = null
     if (!dailyTasksScanned) {
-        progressed = receiveFarmAwards { farmTasks = it }
+        // 后续日常任务会处理食材领奖；仅领奖或未开启日常任务时仍在此读取。
+        progressed = receiveFarmAwards(includeKitchen = !feedAfterAwards || doFarmTask?.value != true) { farmTasks = it }
         if (ApplicationHookConstants.isOffline()) return progressed
     }
     progressed = handleMultiStageTasksLoop(initialResponse = farmTasks) || progressed
@@ -420,7 +429,7 @@ internal suspend fun AntFarm.runFarmResourceWork(
         if (!aiKitchen.progressed) {
             if (!cooked || ingredientsChecked) break
             ingredientsChecked = true
-            if (!receiveFarmAwards(allowSnackExchange = allowSnackExchangeAtEnd)) break
+            if (!receiveFarmAwards()) break
             continue
         }
         cooked = true
@@ -433,16 +442,21 @@ internal suspend fun AntFarm.runFarmResourceWork(
     }
     if (ApplicationHookConstants.isOffline()) return progressed
     if (progressed || AntFarm.foodStock != stockBefore) useDailySpecialFoodIfNeeded()
-    if (includeGames && recordFarmGame?.value == true && !ApplicationHookConstants.isOffline()) {
-        FarmGame.run(this, allowSnackExchange = allowSnackExchangeAtEnd)
+    val gamesActive = includeGames && recordFarmGame?.value == true && !ApplicationHookConstants.isOffline()
+    val gamesPending = gamesActive && !Status.hasFlagToday(StatusFlags.FLAG_FARM_GAME_FINISHED)
+    if (gamesActive) {
+        if (gamesPending) FarmGame.run(this)
+        if (allowSnackExchangeAtEnd && !ApplicationHookConstants.isOffline()) {
+            FarmGame.run(this, allowSnackExchange = true, receiveOnly = true)
+        }
     }
     if (!ApplicationHookConstants.isOffline() && (cooked && !ingredientsChecked || allowSnackExchangeAtEnd ||
-        includeGames && recordFarmGame?.value == true)
+        gamesPending)
     ) {
         var afterAwards: JSONObject? = null
         val received = receiveFarmAwards(
             allowSnackExchange = allowSnackExchangeAtEnd,
-            includeKitchen = cooked && !ingredientsChecked || includeGames && recordFarmGame?.value == true,
+            includeKitchen = cooked && !ingredientsChecked || gamesPending || gamesActive && allowSnackExchangeAtEnd,
         ) { afterAwards = it }
         progressed = progressed || received
         if (!ApplicationHookConstants.isOffline() && (received || allowSnackExchangeAtEnd)) {

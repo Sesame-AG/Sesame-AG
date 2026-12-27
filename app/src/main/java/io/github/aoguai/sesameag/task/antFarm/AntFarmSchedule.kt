@@ -105,7 +105,7 @@ internal fun AntFarm.scheduleFarmPendingWork() {
     scheduleFarmChildTask("FD|$farmId", "FD", next)
 }
 
-internal suspend fun AntFarm.runDueFarmWork() {
+internal suspend fun AntFarm.runDueFarmWork(allowSnackExchange: Boolean = snackExchangeTiming?.value == 0) {
     if (ApplicationHookConstants.isOffline()) return
     val store = UserDataStoreManager.getCurrentInstance() ?: return
     val now = System.currentTimeMillis()
@@ -127,10 +127,10 @@ internal suspend fun AntFarm.runDueFarmWork() {
                 runNpcTaskFlow()
             }
             "awards" -> runFarmResourceWork(
-                includeGames = false, allowSnackExchangeAtEnd = snackExchangeTiming?.value == 0,
+                includeGames = false, allowSnackExchangeAtEnd = allowSnackExchange,
             )
-            "draw" -> if (enableChouchoule?.value == true) ChouChouLe().run(this, allowSnackExchange = snackExchangeTiming?.value == 0)
-            "exchange" -> if (enableChouchoule?.value == true && autoExchange?.value == true) ChouChouLe().run(this, allowSnackExchange = snackExchangeTiming?.value == 0)
+            "draw" -> if (enableChouchoule?.value == true) ChouChouLe().run(this, allowSnackExchange = allowSnackExchange)
+            "exchange" -> if (enableChouchoule?.value == true && autoExchange?.value == true) ChouChouLe().run(this, allowSnackExchange = allowSnackExchange)
             "meal" -> if (family?.value == true && familyOptions?.value?.contains("eatTogetherConfig") == true) {
                 AntFarmFamily.runMeal(this)
             }

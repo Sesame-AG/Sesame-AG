@@ -353,84 +353,84 @@ class AntFarm : ModelTask() {
                 "召回小鸡 | 方式",
                 RecallAnimalType.NEVER,
                 RecallAnimalType.nickNames
-            ).withDesc("控制遇到小鸡外出、偷吃或饥饿时是否主动召回。").also { recallAnimalType = it })
+            ).withDesc("小鸡外出时，可选择总是召回、只在偷吃或饥饿时召回，或不主动召回。").also { recallAnimalType = it })
         modelFields.addField(
             BooleanModelField(
                 "feedAnimal",
                 "喂小鸡 | 开启",
                 false
-            ).withDesc("自动给自家小鸡喂食。").also { feedAnimal = it })
+            ).withDesc("小鸡需要进食时使用你的饲料喂养。饲料不足且已允许兑换补给时，还可能消耗乐园币或会员积分。").also { feedAnimal = it })
         modelFields.addField(
             BooleanModelField(
                 "harvestProduce",
                 "收获爱心鸡蛋",
                 false
-            ).withDesc("有可收取的爱心鸡蛋时自动收取。").also { harvestProduce = it })
+            ).withDesc("爱心鸡蛋累积到可以收获时自动收取。捐蛋需另行开启。").also { harvestProduce = it })
         modelFields.addField(
             TimePointModelField(
                 "sleepTime",
                 "小鸡作息 | 睡觉时间",
                 "-1",
                 true
-            ).withDesc("设置自动让小鸡睡觉的时间。").also { sleepTime = it })
+            ).withDesc("每天到点安排小鸡睡觉。填 -1 关闭个人定时睡觉，家庭睡觉仍按家庭设置执行。").also { sleepTime = it })
         modelFields.addField(
             TimePointModelField(
                 "wakeupTime",
                 "小鸡作息 | 起床时间",
                 "-1",
                 true
-            ).withDesc("设置自动让小鸡起床的时间。").also { wakeUpTime = it })
+            ).withDesc("每天到点叫醒小鸡。填 -1 关闭自动叫醒，不影响睡觉时间。").also { wakeUpTime = it })
         modelFields.addField(
             BooleanModelField(
                 "doFarmTask",
                 "饲料任务 | 开启",
                 false
-            ).withDesc("自动完成支持的庄园日常任务。关闭后仍可按容量补领已完成的基础任务奖励，但不主动做任务。").also { doFarmTask = it })
+            ).withDesc("做庄园日常任务获取饲料。关闭后不主动做这些任务，但有空位时仍会补领已完成的基础奖励。").also { doFarmTask = it })
         modelFields.addField(BooleanModelField("kitchen", "小鸡厨房", false).withDesc(
-            "执行小鸡厨房相关任务和做美食流程。"
+            "完成小鸡厨房任务，并用可用材料制作美食。小鸡大厨的制作另行设置。"
         ).also { kitchen = it })
         modelFields.addField(BooleanModelField("aiKitchen", "小鸡大厨 | 制作", false)
-            .withDesc("使用食材和饲料制作菜品，优先满足当前喂养和雇佣。关闭后仍按任务设置领取食材。")
+            .withDesc("消耗食材和饲料做菜，先为喂养和雇佣留足饲料。关闭后仍可按任务设置领食材或按名单赠送。")
             .also { aiKitchen = it })
         modelFields.addField(ChoiceModelField("aiKitchenStrategy", "小鸡大厨 | 制作策略", 0,
-            arrayOf("优先收集", "优先提分", "随机制作")).also { aiKitchenStrategy = it })
+            arrayOf("优先收集", "优先提分", "随机制作")).withDesc("优先收集会先尝试做得少的菜；优先提分会优先改进计入前 50 名且提分空间大的菜；随机制作从可做的搭配中随机选。").also { aiKitchenStrategy = it })
         modelFields.addField(IntegerModelField("aiKitchenFoodReserve", "饲料管理 | 额外保留饲料(g)", 0, 0, null)
-            .withDesc("面包、大厨、帮喂和好友雇佣共用的额外预留量，已确定的照料成本另计；必要投喂可使用预留。")
+            .withDesc("做面包、做菜、帮喂和雇佣好友时，除已安排的照料用量外，再留下多少克饲料。自家小鸡需要进食时仍可使用。")
             .also { aiKitchenFoodReserve = it })
         modelFields.addField(FriendSelectionCountModelField("aiKitchenShareFriendList", "小鸡大厨 | 赠送好友与次数")
-            .withDesc("每天给所选好友赠送指定份数的食材，每次1份，合计最多3次；赠送优先于制作，关闭制作仍可赠送。")
+            .withDesc("填写每位好友每天获赠几份食材，每次 1 份，合计最多 3 次。先送再做菜，即使关闭制作仍会赠送；清空名单可停送。")
             .also { aiKitchenShareFriendList = it })
         modelFields.addField(
             BooleanModelField(
                 "recordFarmGame",
                 "庄园小游戏 | 改分",
                 false
-            ).withDesc("自动完成庄园小游戏；飞行赛按饲料剩余容量逐局进行。").also { recordFarmGame = it })
+            ).withDesc("自动提交庄园小游戏成绩，会使用游戏机会。飞行赛会根据剩余饲料容量逐局进行。").also { recordFarmGame = it })
         modelFields.addField(
             BooleanModelField(
                 "enableChouchoule",
                 "装扮抽抽乐 | 开启",
                 false
-            ).withDesc("开启后执行庄园装扮抽抽乐，领取抽奖机会并参与抽奖。").also { enableChouchoule = it })
+            ).withDesc("领取庄园装扮抽奖机会并自动抽奖。想留着手动抽奖时请关闭。").also { enableChouchoule = it })
         modelFields.addField(
             BooleanModelField(
                 "enableDdrawGameCenterAward",
                 "小鸡乐园 | 开宝箱",
                 false
-            ).withDesc("自动领取小鸡乐园可开启的宝箱奖励。").also { enableDdrawGameCenterAward = it })
+            ).withDesc("打开小鸡乐园中已满足条件的宝箱，领取里面的奖励。").also { enableDdrawGameCenterAward = it })
         modelFields.addField(
             BooleanModelField(
                 "diaryTietze",
                 "小鸡日记 | 贴贴",
                 false
-            ).withDesc("自动查询小鸡日记并执行贴贴；贴贴和点赞均关闭时不查询日记。").also { diaryTietie = it })
+            ).withDesc("为小鸡日记贴贴。贴贴和点赞都关闭时，不再查看日记。").also { diaryTietie = it })
         modelFields.addField(
             ChoiceModelField(
                 "collectChickenDiary",
                 "小鸡日记 | 点赞",
                 collectChickenDiaryType.CLOSE,
                 collectChickenDiaryType.nickNames
-            ).withDesc("设置小鸡日记点赞范围。").also {
+            ).withDesc("选择给今天、本月或全部小鸡日记点赞。关闭后不点赞，贴贴仍按单独设置执行。").also {
                 collectChickenDiary = it
             })
         modelFields.addField(
@@ -438,43 +438,43 @@ class AntFarm : ModelTask() {
                 "listOrnaments",
                 "小鸡每日换装",
                 false
-            ).withDesc("每天随机切换一套已拥有的小鸡装扮。").also { listOrnaments = it })
+            ).withDesc("每天从已有装扮中随机选一套给小鸡换上。关闭后保留当前搭配。").also { listOrnaments = it })
         modelFields.addField(
             ChoiceModelField(
                 "npcAnimalType",
                 "雇佣NPC小鸡(满产自动重雇)",
                 NpcConfig.NONE.ordinal,
                 NpcConfig.nickNames
-            ).withDesc("选择自动雇佣并在满产后重雇的 NPC 小鸡；选“关闭”仅停止自动雇佣和重雇，仍处理已在场 NPC 的任务与奖励。").also {
+            ).withDesc("自动雇佣选中的 NPC 小鸡，满产后重新雇佣。关闭只停止新雇佣和重雇，已在场小鸡的任务与奖励仍会处理。").also {
                 npcAnimalType = it
             })
         modelFields.addField(BooleanModelField(
             "useFullRewardTool", "道具满时自动使用一次后领奖", false,
-        ).withDesc("领奖时道具已满，会尝试使用一张腾出容量。").also { useFullRewardTool = it })
+        ).withDesc("领奖时若同类道具已满，会先用掉一张腾出空位再领。想自己决定用卡时机时请关闭。").also { useFullRewardTool = it })
         modelFields.addField(BooleanModelField(
             "useFeedToMakeSnack", "饲料兑换面包", false,
-        ).withDesc("活动开放且领奖容量不足时，保留配置的额外饲料及雇佣用量，按需兑换面包。").also { useFeedToMakeSnack = it })
+        ).withDesc("领奖时饲料放不下，才用多余饲料换面包腾出空间。会保留设置的饲料和雇佣用量。").also { useFeedToMakeSnack = it })
         modelFields.addField(ChoiceModelField(
             "snackExchangeTiming", "面包兑换时机", 0, arrayOf("每轮消耗处理后", "仅睡眠确认后"),
-        ).withDesc("只为已完成且放不下的奖励按需腾位；睡后模式仅在确认小鸡已睡着后兑换。").also { snackExchangeTiming = it })
+        ).withDesc("开启饲料兑换面包后，可选每轮其他消耗完成后再换，或只在确认小鸡睡着后换。没有待领奖励需要腾位时不换。").also { snackExchangeTiming = it })
         modelFields.addField(ChoiceModelField(
             "specialFoodSelection", "美食选择策略（自己与家庭）", 0, arrayOf("原有逻辑", "库存最多优先"),
-        ).withDesc("库存最多优先：每批选择数量最多的美食，补蛋时可能超出目标进度。").also { specialFoodSelection = it })
+        ).withDesc("自己和家庭共用此选择。选“库存最多优先”时每批先用存量最多的美食，补蛋进度可能超过目标。").also { specialFoodSelection = it })
         modelFields.addField(
             BooleanModelField(
                 "useBigEaterTool",
                 "加饭卡 | 使用",
                 false
-            ).withDesc("自动使用加饭卡，延长单次进食时长。").also { useBigEaterTool = it })
+            ).withDesc("自动消耗加饭卡，延长小鸡这一次的进食时间。").also { useBigEaterTool = it })
         modelFields.addField(
             BooleanModelField(
                 "useAccelerateTool",
                 "加速卡 | 使用",
                 false
-            ).withDesc("自动使用加速卡缩短进食时间。").also { useAccelerateTool = it })
+            ).withDesc("消耗加速卡缩短进食时间。一次进食中可能连用多张，受剩余时间和每日上限限制。").also { useAccelerateTool = it })
         modelFields.addField(
             IntegerModelField("remainingTime", "加速卡 | 防浪费阈值(分钟)(-1按60分钟)", 40, -1, null).withDesc(
-                "剩余时间大于等于该值时才使用加速卡；-1 表示关闭自定义阈值并按默认60分钟无损模式处理，0 表示只要还有剩余时间就允许加速。"
+                "剩余饲料够自家小鸡再吃多少分钟才用卡。填 -1 按 60 分钟判断，填 0 只要还有进食时间就能用。"
             ).also { remainingTime = it }
         )
         modelFields.addField(
@@ -484,7 +484,7 @@ class AntFarm : ModelTask() {
                 1,
                 -1,
                 null
-            ).withDesc("每日最多使用多少张加速卡；-1 不限，0 表示当日不使用。").also {
+            ).withDesc("每天自动使用加速卡的张数上限。填 0 不用，填 -1 不限制张数。").also {
                 accelerateToolDailyLimit = it
             }
         )
@@ -493,7 +493,7 @@ class AntFarm : ModelTask() {
                 "useSpecialFood",
                 "使用特殊食品 | 开启",
                 false
-            ).withDesc("自动使用特殊食物，加快爱心鸡蛋进度。").also { useSpecialFood = it })
+            ).withDesc("消耗库存中的特殊食品加快产蛋。日常和爱心鸡结号使用次数分开计算。").also { useSpecialFood = it })
         modelFields.addField(
             IntegerModelField(
                 "useSpecialFoodCount",
@@ -501,7 +501,7 @@ class AntFarm : ModelTask() {
                 1,
                 -1,
                 null
-            ).withDesc("日常使用、普通公益捐蛋和手动使用共用此额度，与活动补蛋独立计数；-1 不限，0 不使用。数量达到 10 个及以上时会优先按连续投喂批次处理。").also {
+            ).withDesc("日常投喂、普通公益补蛋和手动使用共用此上限。达到 10 个及以上时可能连续投喂。填 0 不用，填 -1 不限。").also {
                 useSpecialFoodCount = it
             })
         modelFields.addField(
@@ -511,7 +511,7 @@ class AntFarm : ModelTask() {
                 1,
                 -1,
                 null
-            ).withDesc("爱心鸡结号补蛋使用此额度，不占用日常额度；-1 不限，0 不使用。需开启特殊食品总开关及爱心鸡结号的“蛋不足使用特殊食品”。").also {
+            ).withDesc("只限制爱心鸡结号每天补蛋几次，不占日常次数。还需开启特殊食品和活动补蛋。填 0 不用，填 -1 不限。").also {
                 activitySpecialFoodCount = it
             })
         modelFields.addField(
@@ -519,19 +519,19 @@ class AntFarm : ModelTask() {
                 "useNewEggCard",
                 "新蛋卡 | 使用",
                 false
-            ).withDesc("自动使用新蛋卡，立即增加爱心蛋。").also { useNewEggCard = it })
+            ).withDesc("自动消耗新蛋卡，立即增加爱心鸡蛋。想留到需要时再用请关闭。").also { useNewEggCard = it })
 modelFields.addField(
     BooleanModelField(
         "useFenceTool",
         "篱笆卡 | 使用",
         false
-    ).withDesc("自动使用篱笆卡，使小鸡留在家中，防止好友小鸡前来偷吃。").also { useFenceTool = it })
+    ).withDesc("自动消耗篱笆卡，让自家小鸡留在家中，防止好友小鸡来偷吃。").also { useFenceTool = it })
         modelFields.addField(
             BooleanModelField(
                 "useDollTool",
                 "数字公仔补签卡 | 自动补签",
                 false
-            ).withDesc("自动使用数字公仔补签卡，按所选顺序补签缺失的月度成就公仔。")
+            ).withDesc("消耗数字公仔补签卡，按下方顺序补齐往月缺失的成就公仔。")
                 .also { useDollTool = it })
         modelFields.addField(
             ChoiceModelField(
@@ -539,28 +539,28 @@ modelFields.addField(
                 "数字公仔补签 | 补签顺序",
                 DollSupplementOrder.OLD_TO_NEW,
                 DollSupplementOrder.nickNames
-            ).withDesc("补签卡不够一次补齐所有缺漏时，优先补最早还是最近的月度公仔。")
+            ).withDesc("补签卡有限时，选择先补最早缺少的月份，还是先补最近缺少的月份。")
                 .also { dollSupplementOrder = it })
         modelFields.addField(
             BooleanModelField(
                 "hireAnimal",
                 "雇佣小鸡 | 开启",
                 false
-            ).withDesc("自动雇佣好友小鸡来打工。").also { hireAnimal = it })
+            ).withDesc("用饲料雇佣符合名单规则的好友小鸡来打工。NPC 小鸡另行设置。").also { hireAnimal = it })
         modelFields.addField(
             ChoiceModelField(
                 "hireAnimalType",
                 "雇佣小鸡 | 动作",
-                HireAnimalType.DONT_HIRE,
+                HireAnimalType.HIRE,
                 HireAnimalType.nickNames
-            ).withDesc("选择名单模式：仅雇佣选中好友，或排除选中好友。需开启“雇佣小鸡 | 开启”。").also {
+            ).withDesc("“选中雇佣”只雇佣名单内的好友小鸡；“选中不雇佣”会雇佣名单外的好友小鸡。").also {
                 hireAnimalType = it
             })
         modelFields.addField(
             FriendSelectionModelField(
                 "hireAnimalList",
                 "雇佣小鸡 | 好友列表"
-            ).withDesc("仅在选中的好友列表内尝试雇佣小鸡。").also {
+            ).withDesc("选择要雇佣或排除的好友。使用排除名单时，留空将不排除任何好友。").also {
                 hireAnimalList = it
             })
         modelFields.addField(
@@ -568,42 +568,42 @@ modelFields.addField(
                 "sendBackAnimal",
                 "遣返 | 开启",
                 false
-            ).withDesc("自动遣返来偷吃或做客的小鸡。").also { sendBackAnimal = it })
+            ).withDesc("按下方设置，把来你家偷吃或做客的小鸡送回好友庄园。").also { sendBackAnimal = it })
         modelFields.addField(
             ChoiceModelField(
                 "sendBackAnimalWay",
                 "遣返 | 方式",
                 SendBackAnimalWay.NORMAL,
                 SendBackAnimalWay.nickNames
-            ).withDesc("选择遣返方式：攻击或常规赶回。需开启“遣返 | 开启”。").also {
+            ).withDesc("选择常规赶回还是攻击后遣返。只想送回小鸡时选“常规”。").also {
                 sendBackAnimalWay = it
             })
         modelFields.addField(
             ChoiceModelField(
                 "sendBackAnimalType",
                 "遣返 | 动作",
-                SendBackAnimalType.NOT_BACK,
+                SendBackAnimalType.BACK,
                 SendBackAnimalType.nickNames
-            ).withDesc("选择名单模式：仅遣返选中好友，或遣返未选中的好友。需开启“遣返 | 开启”。").also {
+            ).withDesc("“选中遣返”只赶走名单内好友的小鸡；“选中不遣返”会赶走名单外好友的小鸡。").also {
                 sendBackAnimalType = it
             })
         modelFields.addField(
             FriendSelectionModelField(
                 "dontSendFriendList",
                 "遣返 | 好友列表"
-            ).withDesc("设置遣返规则作用的好友名单。").also {
+            ).withDesc("选择要遣返或要留下的好友小鸡。使用排除名单时，留空将不排除任何好友。").also {
                 sendBackAnimalList = it
             })
         modelFields.addField(
             IntegerModelField("timeSendBack", "遣返 | 投喂后追加赶鸡检查(分钟,<10关闭)", 0, 0, 12 * 60).withDesc(
-                "投喂后追加一次定时赶鸡检查；小于10分钟关闭追加检查。需开启“遣返 | 开启”。"
+                "给自家小鸡喂食后再过多少分钟检查一次遣返。填小于 10 的数关闭这次额外检查，常规遣返不受影响。"
             ).also { timeSendBack = it }
         )
         modelFields.addField(
             FriendSelectionCountModelField(
                 "feedFriendAnimalList",
                 "帮喂小鸡 | 好友列表"
-            ).withDesc("配置帮喂好友及每日次数；列表中的数量表示可帮喂次数。").also {
+            ).withDesc("填写每天为每位好友帮喂几次。普通帮喂每次用你的饲料 180 克，家庭成员按家庭设置处理。").also {
                 feedFriendAnimalList = it
             })
         modelFields.addField(
@@ -611,9 +611,9 @@ modelFields.addField(
                 "rewardFriend",
                 "帮喂小鸡 | 打赏好友",
                 false
-            ).withDesc("自动处理可打赏的好友奖励。").also { rewardFriend = it })
+            ).withDesc("用自己的爱心鸡蛋打赏帮你喂鸡的好友，会减少可用的爱心鸡蛋。").also { rewardFriend = it })
         modelFields.addField(BooleanModelField("getFeed", "一起拿饲料 | 开启", false).withDesc(
-            "处理“一起拿饲料”互动，可送给好友或随机送出。"
+            "参加“一起拿饲料”，向好友发送赠送邀请。可在下方指定好友或允许随机赠送。"
         ).also {
             getFeed = it
         })
@@ -623,16 +623,16 @@ modelFields.addField(
                 "一起拿饲料 | 动作",
                 GetFeedType.GIVE,
                 GetFeedType.nickNames
-            ).withDesc("选择一起拿饲料的赠送策略。").also { getFeedType = it })
+            ).withDesc("“选中赠送”只发给名单内好友；“随机赠送”会从活动提供的好友中随机选，不受下方名单限制。").also { getFeedType = it })
         modelFields.addField(
             FriendSelectionModelField(
                 "getFeedlList",
                 "一起拿饲料 | 好友列表"
-            ).withDesc("仅对选中的好友执行一起拿饲料。").also {
+            ).withDesc("仅在选择“选中赠送”时生效。留空不向指定好友赠送，随机赠送不会使用这份名单。").also {
                 getFeedlList = it
             })
         modelFields.addField(BooleanModelField("acceptGift", "好友麦子 | 收取", false).withDesc(
-            "自动收取好友赠送的麦子。"
+            "自动收下好友送来的麦子，不会因此向好友回赠。"
         ).also {
             acceptGift = it
         })
@@ -641,12 +641,12 @@ modelFields.addField(
                 "visitAnimal",
                 "到访小鸡送礼 | 开启",
                 false
-            ).withDesc("处理到访小鸡送礼，并按“到访小鸡送礼 | 好友与次数”配置给好友送麦子。").also { visitAnimal = it })
+            ).withDesc("处理到访小鸡的送礼互动，并按下方名单给好友送麦子。").also { visitAnimal = it })
         modelFields.addField(
             FriendSelectionCountModelField(
                 "visitFriendList",
                 "到访小鸡送礼 | 好友与次数"
-            ).withDesc("配置送麦子好友及每日赠送次数。需开启“到访小鸡送礼 | 开启”。").also {
+            ).withDesc("为每位好友设置每天送几次麦子。需开启到访送礼，留空不按名单赠送。").also {
                 visitFriendList = it
             })
         modelFields.addField(
@@ -654,25 +654,25 @@ modelFields.addField(
                 "notifyFriend",
                 "通知赶鸡 | 开启",
                 false
-            ).withDesc("自动通知好友赶回来偷吃的小鸡。").also { notifyFriend = it })
+            ).withDesc("发现好友庄园有小鸡偷吃时，提醒好友赶鸡。不会替好友直接遣返。").also { notifyFriend = it })
         modelFields.addField(
             ChoiceModelField(
                 "notifyFriendType",
                 "通知赶鸡 | 动作",
                 NotifyFriendType.NOTIFY,
                 NotifyFriendType.nickNames
-            ).withDesc("选择通知名单模式：仅通知选中好友，或排除选中好友。需开启“通知赶鸡 | 开启”。").also {
+            ).withDesc("“选中通知”只提醒名单内好友；“选中不通知”会提醒名单外的好友。").also {
                 notifyFriendType = it
             })
         modelFields.addField(
             FriendSelectionModelField(
                 "notifyFriendList",
                 "通知赶鸡 | 好友列表"
-            ).withDesc("设置通知规则作用的好友名单。需开启“通知赶鸡 | 开启”。").also {
+            ).withDesc("选择要提醒或免打扰的好友。使用排除名单时，留空将不排除任何好友。").also {
                 notifyFriendList = it
             })
         modelFields.addField(BooleanModelField("family", "家庭 | 开启", false).withDesc(
-            "自动签到和领取家庭奖励，并按家庭选项执行已授权的互动。"
+            "在家庭中签到、领奖，并执行下方勾选的家庭互动。请吃美食、分享等操作需在选项中勾选。"
         ).also { family = it })
         modelFields.addField(
             SelectModelField(
@@ -680,14 +680,14 @@ modelFields.addField(
                 "家庭 | 选项",
                 LinkedHashSet<String?>(),
                 farmFamilyOption()
-            ).withDesc("选择额外家庭互动。请吃美食按参与成员数量消耗同一美食库存，不占日常或排位补蛋预算；家庭睡觉优先遵循个人睡觉时间，仅家庭睡觉开启时在20:00后等待服务端允许。").also { familyOptions = it })
+            ).withDesc("请吃美食会按参与人数消耗同一种美食，不占补蛋次数。家庭睡觉优先用个人睡觉时间；未设置时，20:00 后在允许时安排。").also { familyOptions = it })
         modelFields.addField(
             ChoiceModelField(
                 "familyAssignStrategy",
                 "家庭 | 顶梁柱安排策略",
                 FamilyAssignStrategy.RANDOM,
                 FamilyAssignStrategy.nickNames
-            ).withDesc("顶梁柱特权安排成员的策略；默认随机安排，低贡献策略会优先安排今日亲密值最低的家庭成员。").also {
+            ).withDesc("使用顶梁柱特权安排成员时，可随机安排，也可优先选择今天亲密值最低的成员。").also {
                 familyAssignStrategy = it
             })
         modelFields.addField(
@@ -696,14 +696,14 @@ modelFields.addField(
                 "家庭 | 好友分享动作",
                 FamilyShareMode.INVITE_SELECTED,
                 FamilyShareMode.nickNames,
-            ).withDesc("决定好友分享名单是仅邀请选中好友，还是从全部好友中排除选中好友。").also {
+            ).withDesc("勾选家庭好友分享后，“选中邀请”只邀请名单内好友；“选中不邀请”从其他好友中选择。").also {
                 familyShareMode = it
             })
         modelFields.addField(
             FriendSelectionModelField(
                 "familyShareList",
                 "家庭 | 好友分享名单"
-            ).withDesc("配置好友分享规则作用的好友名单；支持显式选择、全部好友、分组和排除规则。").also {
+            ).withDesc("选择要邀请或排除的好友，可按分组选择。使用排除名单时，留空将不排除任何好友。").also {
                 familyShareList = it
             })
         modelFields.addField(
@@ -711,14 +711,14 @@ modelFields.addField(
                 "donation",
                 "每日捐蛋 | 开启",
                 false
-            ).withDesc("自动捐赠爱心鸡蛋到公益项目。").also { donation = it })
+            ).withDesc("向公益项目捐爱心鸡蛋，同时会捐出可用的葵花籽。每日捐蛋上限只限制鸡蛋，不限制葵花籽。").also { donation = it })
         modelFields.addField(
             ChoiceModelField(
                 "donationMode",
                 "每日捐蛋 | 模式",
                 DonationMode.ONE_AVAILABLE_PROJECT,
                 DonationMode.nickNames
-            ).withDesc("控制普通每日公益捐蛋选择哪些项目。").also { donationMode = it })
+            ).withDesc("可只捐一个项目、捐所有可捐项目，或只捐尚未捐过的项目。选择多个项目可能多次扣除爱心鸡蛋。").also { donationMode = it })
         modelFields.addField(
             IntegerModelField(
                 "donationAmount",
@@ -726,7 +726,7 @@ modelFields.addField(
                 1,
                 1,
                 20000
-            ).withDesc("每一次公益捐蛋捐出的爱心蛋数量。").also { donationAmount = it })
+            ).withDesc("每次给一个普通公益项目捐多少颗蛋。当天剩余额度不足这个数量时跳过，不会改成少捐。").also { donationAmount = it })
         modelFields.addField(
             IntegerModelField(
                 "maxDailyDonationCompetitionCount",
@@ -734,7 +734,7 @@ modelFields.addField(
                 10,
                 -1,
                 20000
-            ).withDesc("普通公益捐蛋和爱心鸡结号共享每日捐蛋总量上限；0 表示不捐蛋，-1 表示不限制。").also {
+            ).withDesc("普通公益和爱心鸡结号每天合计最多捐多少颗蛋，普通公益优先。填 0 不捐蛋，填 -1 不限。").also {
                 maxDailyDonationCompetitionCount = it
             })
         modelFields.addField(
@@ -742,49 +742,49 @@ modelFields.addField(
                 "loveChickenGathering",
                 "爱心鸡结号 | 开启",
                 false
-            ).withDesc("自动报名、领取任务与爱心奖励，捐赠活动指定项目；每日额度按普通公益、爱心鸡结号顺序使用。")
+            ).withDesc("自动报名、做活动任务并向指定项目捐蛋。与普通公益共用每日捐蛋额度，先扣普通公益用量。")
                 .also { loveChickenGathering = it })
         modelFields.addField(ChoiceModelField(
-            "loveChickenMode", "爱心鸡结号 | 模式", 0, arrayOf("激进", "稳定")
-        ).withDesc("激进模式持续积累爱心值并在周结算前争取第一；稳定模式按剩余周数争取最高累计奖励和全球一等奖门槛，保留配置的爱心值余量；达标后继续回查排名。")
+            "loveChickenMode", "爱心鸡结号 | 模式", 1, arrayOf("激进", "稳定")
+        ).withDesc("稳定模式按剩余周数和奖励门槛安排捐蛋，达标后仍会查看排名。激进模式会持续积累爱心值，并在周结算前争取第一，可能用掉更多鸡蛋。")
             .also { loveChickenMode = it })
         modelFields.addField(BooleanModelField(
             "loveChickenAnytimeCheck", "爱心鸡结号 | 稳定模式非蹲点评估", false
-        ).withDesc("稳定模式允许在周日蹲点外补捐排名目标；关闭时仍处理日常爱心任务。")
+        ).withDesc("稳定模式下，允许在周日蹲点时段以外也为排名补捐。关闭后仍会做日常爱心任务。")
             .also { loveChickenAnytimeCheck = it })
         modelFields.addField(ChoiceModelField(
             "loveChickenWatchMode", "爱心鸡结号 | 蹲点模式", 0, arrayOf("单次", "持续")
-        ).withDesc("仅在本周结算前生效；单次完成一次排名目标，持续模式在窗口内定时刷新。")
+        ).withDesc("单次模式只尝试完成一次排名目标；持续模式会在周结算前反复查看排名，必要时继续捐蛋。")
             .also { loveChickenWatchMode = it })
         modelFields.addField(StringModelField(
             "loveChickenTime", "爱心鸡结号 | 周日蹲点开始时间", "1958"
-        ).withDesc("北京时间HHmm，例如1958；也可填结算前分钟数，例如2。")
+        ).withDesc("按北京时间填写四位时间，例如 1958 表示周日 19:58。也可填结算前几分钟开始，例如 2。")
             .also { loveChickenTime = it })
         modelFields.addField(IntegerModelField(
             "loveChickenRefreshInterval", "爱心鸡结号 | 持续蹲点间隔(秒)", 10, 1, 60
-        ).withDesc("仅持续蹲点生效；周结算后停止本轮排名竞争。")
+        ).withDesc("仅持续蹲点时生效。每隔这么多秒查看一次排名，间隔越短请求越频繁。周结算后停止。")
             .also { loveChickenRefreshInterval = it })
         modelFields.addField(IntegerModelField(
             "loveChickenOvertakeAmount", "爱心鸡结号 | 反超额外捐蛋数", 1, 1, 10000
-        ).withDesc("目标总捐蛋量比对手多出的数量；不把同分当作反超成功。")
+        ).withDesc("反超时，目标是累计比对手多捐这么多颗蛋。平手不算反超。")
             .also { loveChickenOvertakeAmount = it })
         modelFields.addField(IntegerModelField(
             "loveChickenContributionMargin", "爱心鸡结号 | 一等奖爱心值余量", 10, 1, 10000
-        ).withDesc("两种模式均以最高成就门槛与一等奖末位爱心值加余量中的较高值为目标。")
+        ).withDesc("在一等奖末位爱心值的基础上再多争取多少爱心值。若最高成就要求更高，则按更高的目标计算。")
             .also { loveChickenContributionMargin = it })
         modelFields.addField(BooleanModelField(
             "loveChickenTrySpecialFood", "爱心鸡结号 | 蛋不足使用特殊食品", false
-        ).withDesc("仅活动补捐时使用，还需开启通用“使用特殊食品”，受活动每日次数限制。")
+        ).withDesc("活动补捐时，蛋不够就消耗特殊食品加快产蛋。需开启“使用特殊食品”，受活动每日次数限制。")
             .also { loveChickenTrySpecialFood = it })
         modelFields.addField(
             BooleanModelField(
                 "autoExchange",
                 "装扮抽抽乐 | 最优兑换",
                 false
-            ).withDesc("开启后按奖励价值从高到低自动兑换装扮抽抽乐活动商店。需开启“装扮抽抽乐 | 开启”。").also { autoExchange = it })
+            ).withDesc("开启装扮抽抽乐后，用活动余额优先兑换价值较高的奖励。未指定列表时也会自动兑换。").also { autoExchange = it })
         modelFields.addField(
             IntegerModelField("exchangeDaysBeforeEndIp", "装扮抽抽乐 | 活动结束前兑换天数(0每天)", 0, 0, 30).withDesc(
-                "设置活动结束前多少天开始兑换；填 0 表示每天都按配置尝试兑换。需开启“装扮抽抽乐 | 最优兑换”。"
+                "距活动结束还有多少天时开始兑换。填 0 表示每天都尝试兑换，不是关闭。需开启“最优兑换”。"
             ).also { exchangeDaysBeforeEndIp = it }
         )
         modelFields.addField(
@@ -793,7 +793,7 @@ modelFields.addField(
                 "装扮抽抽乐 | 自定义兑换列表",
                 LinkedHashMap()
             ) { refreshIpChouChouLeExchangeOptionsForSettings() }.withDesc(
-                "只兑换列表中配置的活动奖励；不配置时按最优兑换策略处理。需开启“装扮抽抽乐 | 最优兑换”。"
+                "填写后只兑换列表内的奖励。留空仍会按价值自动选，想停止兑换请关闭“最优兑换”。"
             ).also {
                 autoExchangeList = it
             })
@@ -802,7 +802,7 @@ modelFields.addField(
                 "paradiseCoinExchangeBenefit",
                 "小鸡乐园 | 兑换权益",
                 false
-            ).withDesc("自动使用小鸡乐园币兑换选中的权益。").also { paradiseCoinExchangeBenefit = it })
+            ).withDesc("使用小鸡乐园币兑换已选权益。需要补充饲料时也可能使用相应兑换项。").also { paradiseCoinExchangeBenefit = it })
         modelFields.addField(
             SelectModelField(
                 "paradiseCoinExchangeBenefitList",
@@ -810,7 +810,7 @@ modelFields.addField(
                 LinkedHashSet<String?>()
             ) {
                 refreshParadiseCoinExchangeOptionsForSettings()
-            }.withDesc("仅兑换列表中的小鸡乐园权益。需开启“小鸡乐园 | 兑换权益”。").also {
+            }.withDesc("只勾选愿意花乐园币兑换的权益。需启用小鸡乐园兑换，留空不兑换。").also {
                 paradiseCoinExchangeBenefitList = it
             })
         modelFields.addField(
@@ -818,7 +818,7 @@ modelFields.addField(
                 "paradiseCoinExchangeStockLimits", "小鸡乐园 | 库存额度", LinkedHashMap<String?, Int?>(),
                 this::refreshParadiseCoinExchangeOptionsForSettings,
                 "填写库存额度"
-            ).withDesc("按兑换项设置库存额度，道具单位为张、饲料为g；未配置或-1不限制，0不兑换，正数表示达到该库存后停止兑换。").also {
+            ).withDesc("道具按张、饲料按克设置库存上限。达到上限后不再兑换。填 0 不兑换，留空或填 -1 不限库存。").also {
                 paradiseCoinExchangeStockLimits = it
             })
         modelFields.addField(
@@ -826,14 +826,14 @@ modelFields.addField(
                 "queryOrnamentMall",
                 "装扮商城 | 开启",
                 false
-            ).withDesc("自动查询装扮币商城并根据配置执行兑换。").also { queryOrnamentMall = it })
+            ).withDesc("查看装扮币余额和可兑换的装扮。下方若选了装扮等级，还会花装扮币兑换。").also { queryOrnamentMall = it })
         modelFields.addField(
             ChoiceModelField(
                 "autoExchangeOrnamentLevel",
                 "装扮商城 | 自动兑换等级",
                 OrnamentLevel.NONE,
                 OrnamentLevel.nickNames
-            ).withDesc("选择自动兑换的装扮等级。需开启“装扮商城 | 开启”。").also { autoExchangeOrnamentLevel = it })
+            ).withDesc("选“仅查询，不兑换”可保留装扮币。选择等级后会自动兑换该等级未拥有的装扮，选“全部”则不限等级。").also { autoExchangeOrnamentLevel = it })
         return modelFields
     }
 
@@ -3447,6 +3447,32 @@ modelFields.addField(
                     )
                 }
                 syncHarvestBenevolenceScoreAfterDonation(donationDetails, actualAmount)
+                val donatedActivityId = donationResponse.optString("activityId").ifBlank { activityId.orEmpty() }
+                val bizNo = donationResponse.optString("bizNo")
+                val donationUserRecordId = donationResponse.optString("donationUserRecordId")
+                if (donatedActivityId.isNotBlank() && bizNo.isNotBlank() && donationUserRecordId.isNotBlank()) {
+                    try {
+                        val celebrate = JSONObject(AntFarmRpcCall.celebrateDonation(donatedActivityId, bizNo, donationUserRecordId))
+                        if (ResChecker.checkRes(TAG, celebrate)) {
+                            val ornaments = celebrate.optJSONArray("ornaments")
+                            val ornamentText = if (ornaments != null) {
+                                (0 until ornaments.length()).mapNotNull { index ->
+                                    ornaments.optJSONObject(index)?.optString("resourceKey")?.takeIf { it.isNotBlank() }
+                                }.joinToString(",")
+                            } else ""
+                            Log.farm("公益捐赠庆祝❤️[成功] luckyCard=${celebrate.optBoolean("luckyCard")}" +
+                                (if (ornamentText.isBlank()) "" else " 服饰=$ornamentText"))
+                        } else {
+                            Log.error(TAG, "公益捐赠庆祝失败 activityId=$donatedActivityId raw=$celebrate")
+                            io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
+                        }
+                    } catch (t: Throwable) {
+                        if (t is CancellationException || t is InterruptedException) throw t
+                        Log.error(TAG, "公益捐赠庆祝异常 activityId=$donatedActivityId: ${t.message}")
+                        io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
+                    }
+                }
+                refreshDollDonationProgress()
 
                 if (historyCount == 0) {
                     Log.farm("捐赠活动❤️[$activityName]#捐赠了${actualAmount}颗蛋，首次捐赠该项目")
@@ -3477,6 +3503,37 @@ modelFields.addField(
             Log.printStackTrace(TAG, "performDonation err:", t)
             return DonationPerformResult(false, classification = TaskRpcFailureType.UNKNOWN_NEEDS_REVIEW,
                 message = t.message.orEmpty(), raw = raw.ifBlank { t.toString() })
+        }
+    }
+
+    private fun refreshDollDonationProgress() {
+        try {
+            val progressResponse = JSONObject(AntFarmRpcCall.queryDollDonationActivityProgress())
+            if (!ResChecker.checkRes(TAG, progressResponse)) {
+                Log.error(TAG, "公仔捐赠进度查询失败 raw=$progressResponse")
+                io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
+                return
+            }
+            val progress = progressResponse.optInt("progress", -1)
+            val limit = progressResponse.optInt("progressLimit", -1)
+            val dollId = progressResponse.optString("dollId")
+            Log.farm("公仔捐赠进度🐣[${progressResponse.optString("memo")}] $progress/$limit doll=$dollId")
+            if (dollId.isBlank()) return
+            val userId = UserMap.currentUid.orEmpty()
+            val dollResponse = JSONObject(AntFarmRpcCall.queryAntfarmDoll(dollId, userId))
+            if (!ResChecker.checkRes(TAG, dollResponse)) {
+                Log.error(TAG, "公仔状态查询失败 dollId=$dollId raw=$dollResponse")
+                return
+            }
+            val doll = dollResponse.optJSONObject("dollInfoVO")
+            if (doll != null) {
+                Log.farm("公仔状态🐣[${doll.optString("dollName")}] acquired=${doll.optBoolean("acquired")}" +
+                    (if (progress >= 0 && limit > 0) " progress=$progress/$limit" else ""))
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is InterruptedException) throw t
+            Log.error(TAG, "公仔捐赠进度查询异常: ${t.message}")
+            io.github.aoguai.sesameag.task.TaskExecutionReport.current()?.recordException()
         }
     }
 
@@ -3699,11 +3756,11 @@ modelFields.addField(
     }
 
     /** 执行庄园饲料和小鸡大厨任务。 */
-    internal fun doFarmTasks(allowSnackExchange: Boolean = false): TaskFlowRunResult {
+    internal fun doFarmTasks(allowSnackExchange: Boolean = false, initialResponse: JSONObject? = null): TaskFlowRunResult {
         return try {
             val result = TaskFlowEngine(
                 FarmDailyTaskFlowAdapter(allowSnackExchange = allowSnackExchange), roundSleepMs = 680L, executionState = farmTaskExecutionState,
-            ).run()
+            ).run(initialResponse)
             val aiResult = if (result.interrupted || ApplicationHookConstants.isOffline()) null else TaskFlowEngine(
                 FarmDailyTaskFlowAdapter("ANTFARM_AI_KITCHEN_TASK", allowSnackExchange = allowSnackExchange),
                 roundSleepMs = 0L, executionState = farmTaskExecutionState,
@@ -4438,11 +4495,12 @@ modelFields.addField(
     internal fun triggerFarmTaskIfNeeded(
         tc: TimeCounter,
         allowSnackExchange: Boolean = false,
+        initialResponse: JSONObject? = null,
     ): TaskFlowRunResult {
         if (doFarmTask?.value != true) {
             return TaskFlowRunResult(completed = true, progressed = false, stopped = false, rounds = 0)
         }
-        val result = doFarmTasks(allowSnackExchange)
+        val result = doFarmTasks(allowSnackExchange, initialResponse)
         tc.countDebug("饲料任务")
         return result
     }
@@ -4507,8 +4565,6 @@ modelFields.addField(
 
         override fun extractItems(response: JSONObject): List<TaskFlowItem> {
             val farmTaskList = response.optJSONArray("farmTaskList") ?: return emptyList()
-            syncAnimalStatus(ownerFarmId)
-
             val items = mutableListOf<TaskFlowItem>()
 
             for (i in 0 until farmTaskList.length()) {
@@ -4546,6 +4602,8 @@ modelFields.addField(
                 )
             }
 
+            // 空列表或全部终态不涉及容量和资源判断，无需再次同步鸡舍。
+            if (items.any { mapPhase(it) != TaskFlowPhase.TERMINAL }) syncAnimalStatus(ownerFarmId)
             return items
         }
 
@@ -4896,6 +4954,7 @@ modelFields.addField(
         requiredFoodSpace: Int = 90,
         allowSnackExchange: Boolean = false,
         sleepPreparation: Boolean = false,
+        remainingAwards: List<JSONObject> = emptyList(),
     ): Boolean {
         val requiredSpace = requiredFoodSpace.coerceAtLeast(1)
         if (ownerFarmId.isNullOrBlank()) {
@@ -4915,6 +4974,7 @@ modelFields.addField(
 
         if (!allowSnackExchange || (snackExchangeTiming?.value == 1 && !sleepPreparation) ||
             useFeedToMakeSnack?.value != true || requiredSpace > foodStockLimit ||
+            "makeSnack" in farmTaskExecutionState.executedActionKeys ||
             "makeSnack" in farmAwardNoProgressIds || TaskBlacklist.isTaskInBlacklist(farmTaskBlacklistModule, "makeSnack")) return false
         try {
             val userId = UserMap.currentUid
@@ -4946,14 +5006,22 @@ modelFields.addField(
             val animals = farm.getJSONObject("subFarmVO").getJSONArray("animals")
             val hireCount = if (shouldHireAnimalNow()) (3 - animals.length()).coerceAtLeast(0) else 0
             val reserved = requiredFarmFoodReserve(hireCount)
-            val count = (missing.toLong() + cost - 1) / cost
-            if (count * cost > foodStock - reserved) {
+            val maxSpace = foodStockLimit - foodStock + ((foodStock - reserved).coerceAtLeast(0L) / cost) * cost
+            if (requiredSpace > maxSpace) {
                 Log.farm("需保留${reserved}g配置预留及雇佣用量，本轮无法腾出${requiredSpace}g奖励空间")
                 return false
             }
+            // 只为本批已完成、按当前预算能完整领取的奖励腾位。
+            var plannedSpace = requiredSpace
+            for (award in remainingAwards) {
+                val grams = award.optInt("awardCount")
+                if (grams > 0 && grams <= maxSpace - plannedSpace) plannedSpace += grams
+            }
+            val count = (missing.toLong() + plannedSpace - requiredSpace + cost - 1) / cost
             TaskExecutionReport.current()?.ensureCurrent()
             if (ApplicationHookConstants.isOffline()) return false
             val before = foodStock
+            farmTaskExecutionState.executedActionKeys.add("makeSnack")
             val result = JSONObject(AntFarmRpcCall.makeSnack(count.toInt()))
             if (!ResChecker.checkRes(TAG, "制作面包失败:", result)) {
                 if (!ApplicationHookConstants.isOffline() && classifyFarmRpcFailure(result) == TaskRpcFailureType.NON_RETRYABLE_INVALID) {
@@ -5132,7 +5200,7 @@ modelFields.addField(
 
                     val blacklist = TaskBlacklist.getBlacklist(farmTaskBlacklistModule)
                     val cuisineTasks = mutableListOf<JSONObject>()
-                    val unreceivedTasks = mutableListOf<JSONObject>()
+                    val pendingFood = linkedMapOf<String, JSONObject>()
                     for (i in 0..<farmTaskList.length()) {
                         val task = farmTaskList.getJSONObject(i)
                         if (TaskStatus.FINISHED.name != task.optString("taskStatus")) {
@@ -5145,7 +5213,9 @@ modelFields.addField(
                                     Log.error(TAG, "庄园饲料奖励缺少taskId，保留后续人工核查")
                                 } else {
                                     val awardKey = if (task.optInt("rightsTimesLimit") > 1) "award:$taskId:${task.optInt("rightsTimes")}" else "award:$taskId"
-                                    if (awardKey !in farmTaskExecutionState.executedActionKeys && awardKey !in blacklist) unreceivedTasks.add(task)
+                                    if (awardKey !in farmTaskExecutionState.executedActionKeys && awardKey !in blacklist) {
+                                        pendingFood.getOrPut(awardKey) { task }
+                                    }
                                 }
                             }
                             "CUISINE" -> cuisineTasks.add(task)
@@ -5163,6 +5233,7 @@ modelFields.addField(
                     // 领取前先同步一次食槽状态，避免边界误差
                     syncAnimalStatus(ownerFarmId)
                     val currentFoodStockLeft = foodStockLimit - foodStock
+                    val unreceivedTasks = pendingFood.values.toMutableList()
                     val isAscending = currentFoodStockLeft < 90
                     if (isAscending) {
                         unreceivedTasks.sortBy { it.optInt("awardCount", 0) }
@@ -5171,14 +5242,19 @@ modelFields.addField(
                     }
 
                     var lastSkippedAwardCount = -1
-                    for (task in unreceivedTasks) {
+                    for ((index, task) in unreceivedTasks.withIndex()) {
                         val awardCount = task.optInt("awardCount", 0)
                         val taskTitle = task.optString("title", "未知任务")
                         val taskId = task.optString("taskId").trim()
                         val awardType = task.optString("awardType")
 
-                        if (awardCount > 0 && awardCount > foodStockLimit - foodStock) {
-                            prepareFarmAwardCapacity(awardCount, allowSnackExchange, sleepPreparation)
+                        if (awardCount > 0 && awardCount > foodStockLimit - foodStock && allowSnackExchange &&
+                            "makeSnack" !in farmTaskExecutionState.executedActionKeys
+                        ) {
+                            prepareFarmAwardCapacity(
+                                awardCount, allowSnackExchange, sleepPreparation,
+                                remainingAwards = unreceivedTasks.subList(index + 1, unreceivedTasks.size),
+                            )
                         }
                         val foodStockLeft = foodStockLimit - foodStock
                         if (awardCount <= 0 || awardCount > foodStockLeft) {
@@ -6895,7 +6971,13 @@ modelFields.addField(
                 else -> preferredExploration.ifEmpty { mastery.ifEmpty { exploration } }
             }
             val priority = if (strategy == 1) {
-                compareByDescending<List<String>> { candidate ->
+                // 计分线取全季前 50 道，而不是当前有材料的菜品；同分菜品有相同的提分空间。
+                val cutoff = history.values.flatten().map { it.optInt("highestScore") }
+                    .sortedDescending().getOrNull(49) ?: 0
+                compareBy<List<String>> { candidate ->
+                    history[candidate]?.map { it.optInt("highestScore") }
+                        ?.filter { it in cutoff until 100 }?.minOrNull() ?: Int.MAX_VALUE
+                }.thenByDescending { candidate ->
                     history[candidate]?.filter { it.optInt("highestScore") < 100 }
                         ?.maxOfOrNull { it.optInt("highestScore") } ?: -1
                 }.thenBy { history[it]?.sumOf { dish -> dish.optInt("cookCount") } ?: 0 }
