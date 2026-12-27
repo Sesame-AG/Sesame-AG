@@ -21,7 +21,7 @@ abstract class Model {
     init {
         val modelName = getName().orEmpty()
         this.enableField = BooleanModelField("enable", enableFieldName, false).withDesc(
-            "控制${modelName}模块的总开关；关闭后会跳过该模块的全部自动任务。"
+            "关闭后停用${modelName}模块，保留你在这里设置的选项。"
         )
     }
     

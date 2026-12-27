@@ -48,18 +48,18 @@ class Reserve : ModelTask() {
                 "保护项目 | 每日申请次数",
                 LinkedHashMap(),
                 ReserveEntity::getListAsMapperEntity,
-            ).withDesc("选择保护地、树木或动物项目及每日申请上限；数量大于 0 才会执行。").also {
+            ).withDesc("为每个保护地、树木或动物项目设置每天最多申请几次。申请会消耗森林能量，另设证书目标也可能触发申请。").also {
                 reserveList = it
             },
         )
         modelFields.addField(
             SelectAndCountModelField("certificateTargets", "保护项目 | 证书持有目标", LinkedHashMap(), ReserveEntity::getListAsMapperEntity)
-                .withDesc("按服务端持有数量补齐，0 不设置目标；未配置每日次数的项目每天最多申请 1 次。动物项目先集齐基础证书，再领取金色证书。")
+                .withDesc("按已有证书数补到目标，填 0 不设目标。只设目标时每天最多申请 1 次。动物项目先集齐基础证书，再领金色证书。")
                 .also { certificateTargets = it },
         )
         modelFields.addField(
             IntegerModelField("reserveEnergy", "保护项目 | 保留能量（g）", 0)
-                .withDesc("申请后保留的最低能量；成本或持有数量不明时不申请。")
+                .withDesc("每次申请后至少留下多少克森林能量。填 0 不额外保留；无法确认费用或持有数量时不申请。")
                 .also { reserveEnergy = it },
         )
         return modelFields

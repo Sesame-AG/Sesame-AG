@@ -48,43 +48,40 @@ class AntForestPatrol : ModelTask() {
 
     override fun getFields(): ModelFields = ModelFields().apply {
         addField(BooleanModelField("monopolyPatrol", "新版巡护 | 开启", false)
-            .withDesc("遍历开放区域，领取首页机会、掷骰并处理事件。可与旧版同时开启。")
+            .withDesc("在开放区域领机会、掷骰子并处理途中事件。可以和旧版巡护一起开启。")
             .also { monopolyPatrol = it })
         addField(BooleanModelField("monopolyTasks", "新版巡护 | 自动任务", false)
-            .withDesc("独立完成各开放区域的可执行任务并领取骰子；开启新版巡护后继续掷骰。步数任务依赖实际步数。")
+            .withDesc("在开放区域做任务领骰子，步数任务按实际步数完成。只想领骰子时，不必开启自动巡护。")
             .also { monopolyTasks = it })
         addField(BooleanModelField("legacyPatrol", "旧版巡护 | 开启", false)
-            .withDesc("选择路线、兑换步数并补充巡护机会，可与新版同时开启。")
+            .withDesc("自动选路线，用步数换取巡护机会。可以和新版巡护一起开启。")
             .also { legacyPatrol = it })
-        addField(BooleanModelField("combineAnimalPiece", "旧版巡护 | 合成动物碎片", false)
+        addField(BooleanModelField("combineAnimalPiece", "旧版巡护 | 合成动物碎片", false).withDesc("集齐旧版动物所需碎片后，消耗碎片合成动物。可单独开启。")
             .also { combineAnimalPiece = it })
         addField(BooleanModelField("collectAnimalEnergy", "动物伙伴 | 领取能量", false)
-            .withDesc("领取新旧动物已产生的能量，不要求开启地图巡护。")
+            .withDesc("收取新旧版动物伙伴已经产出的能量，不需要开启地图巡护。")
             .also { collectAnimalEnergy = it })
         addField(BooleanModelField("dispatchAnimal", "动物伙伴 | 自动派遣", false)
-            .withDesc("按选择策略派遣伙伴；默认保留正在工作的动物。")
+            .withDesc("按下方策略安排动物伙伴工作。默认保留在岗伙伴，跨地图择优可能换掉在岗伙伴。")
             .also { dispatchAnimal = it })
         addField(ChoiceModelField("dispatchPriority", "动物伙伴 | 派遣优先级", 0, arrayOf("新版优先", "旧版优先"))
-            .withDesc("空闲派遣时优先尝试指定版本，没有可用伙伴时再尝试另一版本；各版本内部按选择策略挑选。")
+            .withDesc("有空位时先从所选版本挑选伙伴，没有合适的再试另一版。各版本内按下方策略选择。")
             .also { dispatchPriority = it })
         addField(ChoiceModelField("dispatchStrategy", "动物伙伴 | 选择策略", 0, arrayOf("原策略", "服务端顺序", "能量优先", "新版续派", "新版跨地图择优", "新版续派并跨地图择优"))
             .withPortScope(ConfigPortScope.GENERIC)
             .withDesc(
-                "原策略：新版优先初始产能，旧版优先库存、同库存再比较收益；" +
-                    "服务端顺序：选择列表中首个可用伙伴；" +
-                    "能量优先：新版按初始产能、旧版按每日产能。新版产能信息不全时按列表顺序；" +
-                    "新版续派：工作期缩短后续派当前伙伴；新版跨地图择优：在开放地图中选择产能更高的伙伴，可替换在岗伙伴。新增策略的旧版选择沿用原策略。"
+                "原策略：新版优先初始产能，旧版优先库存多的，同库存再比收益。按顺序时选首个可用伙伴。能量优先时新版比初始产能、旧版比每日产能；新版产能不全时按列表选。新版续派会延长在岗时间，跨地图择优可能替换在岗伙伴；这些策略下旧版仍用原策略。"
             )
             .also { dispatchStrategy = it })
         addField(BooleanModelField("exchangeCertificate", "新版巡护 | 自动兑换保护证书", false)
-            .withDesc("按地图下发项目、实时资格和成本消耗森林能量，每张地图领取一份证书。")
+            .withDesc("为符合条件的地图各兑换一份保护证书，扣除相应的森林能量。可在下方设置保留量。")
             .also { exchangeCertificate = it })
         addField(BooleanModelField("earlyExchangeCertificate", "新版巡护 | 提前兑换保护证书", false)
-            .withDesc("自动兑换开启时，允许兑换尚未巡护但已下发明确项目的地图证书。")
+            .withDesc("需开启自动兑换。允许为还没巡护过、但已公布保护项目的地图提前花能量换证书。")
             .also { earlyExchangeCertificate = it })
-        addField(IntegerModelField("certificateEnergyReserve", "新版巡护 | 兑换后至少保留能量(g)", 0, 0, Int.MAX_VALUE)
+        addField(IntegerModelField("certificateEnergyReserve", "新版巡护 | 兑换后至少保留能量(g)", 0, 0, Int.MAX_VALUE).withDesc("兑换证书后至少留下多少克森林能量。填 0 不额外保留。")
             .also { certificateEnergyReserve = it })
-        addField(BooleanModelField("autoSwitchMap", "新版巡护 | 满星后切换最新开放地图", false)
+        addField(BooleanModelField("autoSwitchMap", "新版巡护 | 满星后切换最新开放地图", false).withDesc("当前地图满星后，自动切换到最新开放的地图。想留在原地图时请关闭。")
             .also { autoSwitchMap = it })
     }
 

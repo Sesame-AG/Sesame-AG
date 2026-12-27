@@ -227,45 +227,45 @@ class AntOcean : ModelTask() {
         modelFields.addField(
             BooleanModelField("dailyOceanTask", "海洋任务 | 开启", false)
                 .withDesc(
-                    "完成并领取神奇海洋每日任务奖励，为清理和合成提供碎片。",
+                    "完成海洋每日任务并领取碎片等奖励。需要帮好友清理的任务还受清理设置限制。",
                 ).also { dailyOceanTask = it },
         )
         modelFields.addField(
             BooleanModelField("cleanOcean", "清理 | 开启", false)
                 .withDesc(
-                    "执行清理自己和好友海域垃圾的主流程。",
+                    "清理自己海域的垃圾。要帮好友清理，还需打开“帮助好友”。",
                 ).also { cleanOcean = it },
         )
         modelFields.addField(
             ChoiceModelField(
                 "cleanOceanType",
                 "清理 | 动作",
-                CleanOceanType.DONT_CLEAN,
+                CleanOceanType.CLEAN,
                 CleanOceanType.nickNames,
-            ).withDesc("决定列表中的好友是清理还是跳过。").also { cleanOceanType = it },
+            ).withDesc("“选中清理”只帮名单中的好友；“选中不清理”会帮名单以外的好友。").also { cleanOceanType = it },
         )
         modelFields.addField(
             FriendSelectionModelField(
                 "cleanOceanList",
                 "清理 | 好友列表",
-            ).withDesc("配置要参与清理规则的好友列表。").also { cleanOceanList = it },
+            ).withDesc("按上方动作选择要帮助或跳过的好友。选中不清理时，空名单表示不排除任何好友。").also { cleanOceanList = it },
         )
         modelFields.addField(
-            BooleanModelField("cleanOceanFriend", "清理 | 帮助好友", true)
+            BooleanModelField("cleanOceanFriend", "清理 | 帮助好友", false)
                 .withDesc(
-                    "帮助好友清理海域垃圾，需开启“清理 | 开启”。",
+                    "需同时开启清理。按好友名单帮助清理海域，成功后还可能向好友赠送碎片。",
                 ).also { cleanOceanFriend = it },
         )
         modelFields.addField(
             BooleanModelField("exchangeProp", "万能拼图 | 制作", false)
                 .withDesc(
-                    "把重复碎片制作成万能拼图。",
+                    "用重复的海洋碎片制作万能拼图。想保留重复碎片时请关闭。",
                 ).also { exchangeProp = it },
         )
         modelFields.addField(
             BooleanModelField("usePropByType", "万能拼图 | 使用", false)
                 .withDesc(
-                    "在可合成目标鱼类时自动消耗万能拼图。",
+                    "当万能拼图足以补齐鱼类所缺碎片时，自动消耗拼图完成合成。",
                 ).also { usePropByType = it },
         )
         modelFields.addField(
@@ -274,7 +274,7 @@ class AntOcean : ModelTask() {
                 "海洋生态保护 | 范围",
                 ProtectType.DONT_PROTECT,
                 ProtectType.nickNames,
-            ).withDesc("选择申请保护的范围。").also { userprotectType = it },
+            ).withDesc("可关闭申请，或从所选项目中申请全部类型或仅沙滩项目。申请会消耗能量。").also { userprotectType = it },
         )
         modelFields.addField(
             SelectAndCountModelField(
@@ -282,29 +282,29 @@ class AntOcean : ModelTask() {
                 "海洋生态保护 | 列表与目标证书数",
                 LinkedHashMap(),
                 AlipayBeach::getListAsMapperEntity,
-            ).withDesc("选择保护项目并设置目标证书总数。").also { protectOceanList = it },
+            ).withDesc("填写各项目希望持有的证书总数，不是每天新增的数量。达到目标或填 0 后不再申请。").also { protectOceanList = it },
         )
         modelFields.addField(
             BooleanModelField("PDL_task", "潘多拉任务 | 开启", false)
                 .withDesc(
-                    "执行潘多拉活动系列的独立任务与奖励领取。",
+                    "单独完成潘多拉活动任务并领取奖励，无需开启每日海洋任务。",
                 ).also { PDL_task = it },
         )
         modelFields.addField(
             BooleanModelField("aiFishEnable", "海洋摸鱼 | 开启", false)
                 .withDesc(
-                    "执行海洋摸鱼状态查询、开通画鱼、解救被困鱼和消耗摸鱼次数。",
+                    "会尝试开通画鱼、解救被困的鱼，并用掉可用的摸鱼次数。",
                 ).also { aiFishEnable = it },
         )
         modelFields.addField(
             BooleanModelField("aiFishAutoTask", "海洋摸鱼 | 自动做任务", false)
                 .withDesc(
-                    "自动完成并领取海洋摸鱼任务，获取额外摸鱼次数。需开启“海洋摸鱼 | 开启”。",
+                    "开启“海洋摸鱼”后，额外做任务并领奖，获得更多摸鱼机会。",
                 ).also { aiFishAutoTask = it },
         )
         modelFields.addField(
             BooleanModelField("aiFishExchangeCertificate", "海洋摸鱼 | 自动兑换科学证书", false)
-                .withDesc("开启海洋摸鱼后，兑换当前等级可领取的科学证书。")
+                .withDesc("开启“海洋摸鱼”后，自动兑换当前等级可领取的科学证书。")
                 .also { aiFishExchangeCertificate = it },
         )
         return modelFields

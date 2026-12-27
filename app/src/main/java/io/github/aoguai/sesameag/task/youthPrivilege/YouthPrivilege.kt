@@ -69,22 +69,22 @@ class YouthPrivilege : ModelTask() {
         ModelFields().apply {
             addField(
                 BooleanModelField("youthPrivilegeCheckIn", "青春特权 | 签到青春豆", false)
-                    .withDesc("自动签到领取青春豆。")
+                    .withDesc("在青春特权页完成每日签到，领取当天的青春豆。")
                     .also { checkIn = it },
             )
             addField(
                 BooleanModelField("youthPrivilegeForestProps", "青春特权 | 森林道具", false)
-                    .withDesc("领取青春特权中的双击卡、保护罩和加速器。")
+                    .withDesc("领取青春特权中可领的森林双击卡、保护罩和加速器。道具是否使用由森林设置决定。")
                     .also { forestProps = it },
             )
             addField(
                 BooleanModelField("youthPrivilegeTasks", "青春特权 | 青春任务", false)
-                    .withDesc("自动完成青春特权任务。")
+                    .withDesc("完成青春特权页可参与的任务，十连抽需另行开启。")
                     .also { youthTasks = it },
             )
             addField(
                 BooleanModelField("youthPrivilegeMultiDraws", "青春特权 | 青春豆十连抽", false)
-                    .withDesc("消耗服务端显示的青春豆成本执行十连抽，受余额和每周额度限制。")
+                    .withDesc("按活动显示的价格扣除青春豆参加十连抽。余额不足或本周次数用完后停止。")
                     .also { multiDraws = it },
             )
         }

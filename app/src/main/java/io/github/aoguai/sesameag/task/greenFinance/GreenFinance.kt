@@ -52,25 +52,25 @@ class GreenFinance : ModelTask() {
     override fun getFields(): ModelFields {
         val modelFields = ModelFields()
         modelFields.addField(BooleanModelField("greenFinanceLsxd", "绿色行动 | 打卡", false).withDesc(
-            "执行绿色经营中绿色行动分类的待打卡项。"
+            "在绿色经营中为“绿色行动”下尚未打卡的项目打卡。"
         ).also { greenFinanceLsxd = it })
         modelFields.addField(BooleanModelField("greenFinanceLscg", "绿色采购 | 打卡", false).withDesc(
-            "执行绿色经营中绿色采购分类的待打卡项。"
+            "在绿色经营中为“绿色采购”下尚未打卡的项目打卡。"
         ).also { greenFinanceLscg = it })
         modelFields.addField(BooleanModelField("greenFinanceLsbg", "绿色办公 | 打卡", false).withDesc(
-            "执行绿色经营中绿色办公分类的待打卡项。"
+            "在绿色经营中为“绿色办公”下尚未打卡的项目打卡。"
         ).also { greenFinanceLsbg = it })
         modelFields.addField(BooleanModelField("greenFinanceWdxd", "绿色销售 | 打卡", false).withDesc(
-            "执行绿色经营中绿色销售分类的待打卡项。"
+            "在绿色经营中为“绿色销售”下尚未打卡的项目打卡。"
         ).also { greenFinanceWdxd = it })
         modelFields.addField(BooleanModelField("greenFinanceLswl", "绿色物流 | 打卡", false).withDesc(
-            "执行绿色经营中绿色物流分类的待打卡项。"
+            "在绿色经营中为“绿色物流”下尚未打卡的项目打卡。"
         ).also { greenFinanceLswl = it })
         modelFields.addField(BooleanModelField("greenFinancePointFriend", "好友金币 | 收取", false).withDesc(
-            "巡查好友排行榜并收取可领取的好友金币，每日仅处理一次。"
+            "从排行榜查看好友并收取可领的经营金币。每天完成一次后不再重复查看。"
         ).also { greenFinancePointFriend = it })
         modelFields.addField(BooleanModelField("greenFinanceDonation", "经营金币 | 捐助快过期金币", false).withDesc(
-            "检测 1 天内将过期的经营金币并自动分批捐助，避免过期失效。"
+            "将 1 天内即将过期的经营金币分批捐出。想自己使用这些金币时请关闭。"
         ).also { greenFinanceDonation = it })
         return modelFields
     }

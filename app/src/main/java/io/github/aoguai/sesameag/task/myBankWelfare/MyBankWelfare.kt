@@ -104,13 +104,13 @@ class MyBankWelfare : ModelTask() {
     override fun getFields(): ModelFields {
         val modelFields = ModelFields()
         modelFields.addField(BooleanModelField("myBankWelfareTask", "${FIELD_PREFIX}任务", false).withDesc(
-            "完成网商银行福利金任务并领取奖励。"
+            "在网商银行完成可做的福利金任务并领奖，每日签到可单独开启。"
         ).also { myBankWelfareTask = it })
         modelFields.addField(BooleanModelField("myBankWelfareSign", "${FIELD_PREFIX}签到", false).withDesc(
-            "每日签到领取福利金。"
+            "每天在网商银行签到，领取当天的福利金。"
         ).also { myBankWelfareSign = it })
         modelFields.addField(BooleanModelField("myBankWelfareExchange", "${FIELD_PREFIX}兑换权益", false).withDesc(
-            "按“${FIELD_PREFIX}兑换列表”处理已勾选项；纯福利金点付红包权益自动兑换。"
+            "用福利金自动兑换已选的纯福利金点付红包。其他不支持自动兑换的权益只提醒。"
         ).also { myBankWelfareExchange = it })
         modelFields.addField(
             SelectModelField(
@@ -119,7 +119,7 @@ class MyBankWelfare : ModelTask() {
                 LinkedHashSet<String?>()
             ) {
                 refreshMyBankWelfareExchangeOptionsForSettings()
-            }.withDesc("勾选需要处理的网商银行福利金权益，需开启“${FIELD_PREFIX}兑换权益”。").also {
+            }.withDesc("勾选想兑换的福利金权益。需开启“${FIELD_PREFIX}兑换权益”，留空不兑换。").also {
                 myBankWelfareExchangeList = it
             }
         )

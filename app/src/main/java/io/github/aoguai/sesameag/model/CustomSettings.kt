@@ -19,22 +19,22 @@ import java.util.LinkedHashSet
 object CustomSettings {
     private const val TAG = "CustomSettings"
 
-    val onlyOnceDaily = BooleanModelField("onlyOnceDaily", "选中每日只运行一次的模块", false)
-    val autoHandleOnceDaily = BooleanModelField("autoHandleOnceDaily", "定时自动关闭单次运行", false)
+    val onlyOnceDaily = BooleanModelField("onlyOnceDaily", "选中每日只运行一次的模块", false).withDesc("每天首次全量运行完成后，当天后续自动运行会跳过你选中的模块。")
+    val autoHandleOnceDaily = BooleanModelField("autoHandleOnceDaily", "定时自动关闭单次运行", false).withDesc("指定时段内再次运行任务时，已开启的模块不受每日一次的限制。不会额外启动任务。")
 
     val autoHandleOnceDailyTimes = TimeWindowListModelField(
         "autoHandleOnceDailyTimes",
         "自动全量时间段",
         "-1",
         allowDisable = true
-    )
+    ).withDesc("只在开启定时自动全量运行后生效。时段结束后恢复每日一次的限制。")
 
     val onlyOnceDailyList = SelectModelField(
         "onlyOnceDailyList",
         "每日只运行一次 | 模块选择",
         LinkedHashSet<String?>(),
         getModuleList()
-    )
+    ).withDesc("仅勾选每天只需运行一次的模块。未勾选的模块仍按原计划运行。")
 
     private fun getModuleList(): List<MapperEntity> {
         return listOf(

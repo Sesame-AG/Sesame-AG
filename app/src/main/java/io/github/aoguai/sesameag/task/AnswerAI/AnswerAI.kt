@@ -21,19 +21,19 @@ data class AiTestResult(
 class AnswerAI : Model() {
 
     private val aiApiKey = StringModelField("aiApiKey", "AI服务 | API Key", "").withDesc(
-        "填写所选 AI 服务的 API Key。"
+        "填写所选服务的密钥。答题会将题目和选项发给该服务，可能产生费用。请勿向他人分享密钥。"
     )
     private val aiBaseUrl = StringModelField("aiBaseUrl", "AI服务 | BaseUrl（可选）", "").withDesc(
-        "填写接口根地址；留空时使用所选服务与格式的官方默认地址。第三方兼容服务也在这里填写根地址。"
+        "使用官方服务通常留空。自定义地址会收到密钥和提问内容，请只填写可信服务的接口根地址。"
     )
     private val aiModel = StringModelField("aiModel", "AI服务 | 模型名称", "gpt-5").withDesc(
-        "填写模型名称；请按各自平台填写对应模型。"
+        "填写服务商提供的模型名称。请确认你的账号有权使用该模型，并留意计费标准。"
     )
     private val aiMaxTokens = IntegerModelField("aiMaxTokens", "AI服务 | 输出Token上限", 1024, 1, 8192).withDesc(
-        "限制单次答题输出长度。Claude原生格式必须使用该值，其他格式也会尽量传递给接口。"
+        "限制每次回答的最大长度，单位为 Token。过小可能截断答案，调大可能增加费用。"
     )
     private val aiTestField = EmptyModelField(FIELD_AI_TEST, "AI服务 | 测试响应").withDesc(
-        "使用当前配置发起一次简单请求，确认 API Key、BaseUrl、模型和格式是否可用。"
+        "用当前设置发送一次简短提问，检查能否收到回答。服务商可能对这次请求计费。"
     )
 
     override fun getName(): String = "AI答题"
@@ -159,13 +159,13 @@ class AnswerAI : Model() {
             "AI服务 | 服务商",
             AiProvider.OPENAI.ordinal,
             AiProvider.nickNames
-        ).withDesc("选择当前用于自动答题的 AI 服务。")
+        ).withDesc("选择接收题目并生成答案的服务商。切换后请核对密钥、模型和地址。")
         private val aiApiFormat = ChoiceModelField(
             "aiApiFormat",
             "AI服务 | API格式",
             AiFormatMode.OFFICIAL.ordinal,
             AiFormatMode.nickNames
-        ).withDesc("选择官方原生格式或 OpenAI 兼容 Chat Completions 格式；实际请求格式由 AI 服务共同决定。")
+        ).withDesc("使用官方服务时选原生格式；若服务商标明兼容 OpenAI Chat Completions，请选择兼容格式。")
 
         private fun getSelectedProvider(): AiProvider {
             return AiProvider.fromIndex(aiProvider.value)

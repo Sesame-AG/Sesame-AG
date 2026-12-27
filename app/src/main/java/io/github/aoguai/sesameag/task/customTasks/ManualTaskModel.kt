@@ -26,22 +26,22 @@ class ManualTaskModel : ModelTask() {
     override fun getFields(): ModelFields {
         val fields = ModelFields()
         fields.addField(BooleanModelField("forestWhackMole", "蚂蚁森林 | 6秒拼手速", false).withDesc(
-            "手动运行森林 6 秒拼手速流程。"
+            "从首页启动手动任务时，使用森林的拼手速机会参与游戏。"
         ).also { forestWhackMole = it })
         fields.addField(BooleanModelField("forestEnergyRain", "蚂蚁森林 | 能量雨", false).withDesc(
-            "手动运行能量雨收集流程。"
+            "手动运行时使用当天可用的能量雨机会收集能量。"
         ).also { forestEnergyRain = it })
         fields.addField(BooleanModelField("exchangeEnergyRainCard", "能量雨 | 使用机会道具", false).withDesc(
-            "手动能量雨前尝试使用能量雨机会道具。需选择“蚂蚁森林 | 能量雨”。"
+            "需同时勾选“能量雨”。开始前会尝试消耗背包里的机会道具。"
         ).also { exchangeEnergyRainCard = it })
         fields.addField(BooleanModelField("farmSendBackAnimal", "蚂蚁庄园 | 遣返小鸡", false).withDesc(
-            "手动运行庄园遣返小鸡流程。"
+            "手动运行时，按庄园里的遣返设置处理来偷吃的小鸡。"
         ).also { farmSendBackAnimal = it })
         fields.addField(BooleanModelField("farmGameLogic", "蚂蚁庄园 | 游戏改分", false).withDesc(
-            "手动运行庄园小游戏改分流程。"
+            "手动运行时提交庄园小游戏成绩，会占用相应的游戏机会。"
         ).also { farmGameLogic = it })
         fields.addField(BooleanModelField("farmChouChouLe", "蚂蚁庄园 | 装扮抽抽乐", false).withDesc(
-            "手动运行庄园装扮抽抽乐流程。"
+            "手动运行时参加庄园装扮抽抽乐，使用可用的抽奖机会。"
         ).also { farmChouChouLe = it })
         return fields
     }

@@ -94,7 +94,7 @@ class BaseModel : Model() {
          */
         val stayAwake: BooleanModelField =
             BooleanModelField("stayAwake", "保持唤醒", false).withDesc(
-                "任务执行时保持 CPU 唤醒，不保持屏幕常亮。",
+                "运行任务时保持 CPU 唤醒，屏幕仍可熄灭。开启后可能增加耗电。",
             )
 
         /**
@@ -102,7 +102,7 @@ class BaseModel : Model() {
          */
         val manualTriggerAutoSchedule: BooleanModelField =
             BooleanModelField("manualTriggerAutoSchedule", "手动触发目标应用运行", false).withDesc(
-                "手动返回目标应用时触发一次任务。",
+                "手动返回目标应用时触发一次任务，无需等到下次定时执行。",
             ) // 一般人不开这个
 
         /**
@@ -110,7 +110,7 @@ class BaseModel : Model() {
          */
         val checkInterval: MultiplyIntegerModelField =
             MultiplyIntegerModelField("checkInterval", "执行间隔(分钟)", 50, 1, 12 * 60, 60000).withDesc(
-                "自动任务的基础执行间隔。",
+                "设置自动任务通常隔多久运行一次，单位为分钟。间隔越短，运行越频繁。",
             ) // 此处调整至30分钟执行一次，可能会比平常耗电一点。。
 
         /**
@@ -125,22 +125,22 @@ class BaseModel : Model() {
                 0,
                 24 * 60,
                 60000,
-            ).withDesc("用于离线恢复判断的冷却时长；0 跟随执行间隔，至少 3 分钟。到期不自动解除离线，需完成验证或处理异常后返回目标应用。")
+            ).withDesc("离线后等待多久再检查能否恢复。填 0 跟随执行间隔，最少等 3 分钟。请先处理异常或完成验证，再返回目标应用。")
 
         /**
          * 任务执行轮数配置
          */
         val taskExecutionRounds: IntegerModelField =
             IntegerModelField("taskExecutionRounds", "任务执行轮数", 1, 1, 99).withDesc(
-                "每次总调度内重复执行任务的轮数，通常 1 轮即可；调高会增加耗时和风控概率。",
+                "每次自动运行时重复多少轮。通常 1 轮即可，增加轮数会延长耗时并增加请求次数。",
             ) // 1轮就好，没必要2轮
 
         /**
          * 任务并发数配置
          */
         val taskMaxConcurrency: IntegerModelField =
-            IntegerModelField("taskMaxConcurrency", "任务并发数", 2, 1, 3).withDesc(
-                "最多同时运行的模块数；调高会增加请求频率和风控概率。",
+            IntegerModelField("taskMaxConcurrency", "任务并发数", 1, 1, 3).withDesc(
+                "设为 1 时逐个运行模块。设为 2 或 3 时，允许互不依赖的模块同时运行。",
             )
 
         // 仅这些独立模块允许默认同批随机和跨批补位；全模块手动排序不扩大此并发许可。
@@ -152,7 +152,7 @@ class BaseModel : Model() {
 
         val taskOrderMode: ChoiceModelField = ChoiceModelField(
             "taskOrderMode", "模块执行顺序", TaskOrderMode.RANDOM, TaskOrderMode.nickNames,
-        ).withDesc("默认保留依赖顺序，仅独立模块随机；手动模式可调整全部自动模块顺序，可能减少联动收益。")
+        ).withDesc("默认按任务之间的先后关系运行，独立模块随机排序。手动调整顺序可能影响需要其他模块先完成的任务。")
 
         val taskOrderPriority: SelectAndCountModelField = SelectAndCountModelField(
             "taskOrderPriority",
@@ -170,14 +170,14 @@ class BaseModel : Model() {
                         }
                     }
             },
-        ).withDesc("手动优先级模式生效：正整数越小越优先；未设置的模块随后入队，同值保持默认顺序。并发时独立模块可提前补位；需严格顺序请将任务并发数设为 1。")
+        ).withDesc("仅在手动排序时生效。数字越小越先运行，同一数字按默认顺序，未设置的排在最后。要严格按序运行，请将并发数设为 1。")
 
         /**
          * 模块连续无执行活动的超时时间（分钟）
          */
         val taskTimeout: MultiplyIntegerModelField =
             MultiplyIntegerModelField("taskTimeout", "连续无活动超时(分钟)", 10, 1, 24 * 60, 60000).withDesc(
-                "模块连续无活动达到该时长后停止；已登记的等待时间不计入。",
+                "模块连续这么多分钟没有进展时停止本次运行。任务安排的等待时间不计入。",
             )
 
         /**
@@ -189,7 +189,7 @@ class BaseModel : Model() {
                 "定时执行",
                 "-1",
                 allowDisable = true,
-            ).withDesc("自动执行的时间点列表。关闭后仅保留轮询间隔调度。")
+            ).withDesc("额外指定每天运行任务的时间。关闭后仍按执行间隔运行。")
 
         /**
          * 定时唤醒的时间点列表
@@ -200,7 +200,7 @@ class BaseModel : Model() {
                 "定时唤醒",
                 "-1",
                 allowDisable = true,
-            ).withDesc("自动唤醒目标应用的时间点列表，适合凌晨或关键时段提前拉起进程。")
+            ).withDesc("指定每天唤醒目标应用的时间。若需要自动打开应用，还要允许系统调度在前台拉起应用。")
 
         /**
          * 是否允许系统持久调度前台拉起目标应用
@@ -211,7 +211,7 @@ class BaseModel : Model() {
                 "允许系统调度前台拉起目标应用",
                 false,
             ).withDesc(
-                "允许定时任务主动打开目标应用。关闭后，目标应用退出时需手动打开才能恢复任务。",
+                "允许定时任务把目标应用打开到前台，可能打断当前操作。关闭后，应用退出时需手动打开才能恢复任务。",
             )
 
         /**
@@ -223,7 +223,7 @@ class BaseModel : Model() {
                 "只收能量时间",
                 "-1",
                 allowDisable = true,
-            ).withDesc("命中该时间段时，只保留蚂蚁森林等能量相关任务。")
+            ).withDesc("在这些时段只运行收能量等相关任务，其他任务留到时段外再做。")
 
         /**
          * 模块休眠时间范围
@@ -234,7 +234,7 @@ class BaseModel : Model() {
                 "模块休眠时间",
                 "-1",
                 allowDisable = true,
-            ).withDesc("命中该时间段时暂停常规任务执行。")
+            ).withDesc("在这些时段暂停常规自动任务。关闭此项不再按时段暂停。")
 
         /**
          * 辅助等待模式选择
@@ -245,14 +245,14 @@ class BaseModel : Model() {
                 "辅助等待模式",
                 TimedTaskModel.Companion.SYSTEM,
                 TimedTaskModel.Companion.nickNames,
-            ).withDesc("系统计时使用普通等待；程序计时可配合“保持唤醒”使用。")
+            ).withDesc("选择任务等待时的计时方式。一般用系统计时即可，程序计时可配合“保持唤醒”使用。")
 
         /**
          * 超时是否重启
          */
         val timeoutRestart: BooleanModelField =
             BooleanModelField("timeoutRestart", "超时重启", false).withDesc(
-                "RPC 或关键流程超时后，尝试重启目标应用并恢复任务。",
+                "请求或关键操作超时后尝试重启目标应用并恢复任务，可能中断你正在进行的操作。",
             )
 
         /**
@@ -265,7 +265,7 @@ class BaseModel : Model() {
                 3,
                 0,
                 10,
-            ).withDesc("任务连续执行异常达到该次数后自动挂起一段「异常等待时间」；填 0 关闭连续失败自动挂起。")
+            ).withDesc("连续失败达到指定次数后，暂停任务一段“异常等待时间”。填 0 关闭这项保护。")
 
         /**
          * 异常发生时的等待时间（分钟）
@@ -278,19 +278,19 @@ class BaseModel : Model() {
                 0,
                 24 * 60,
                 60000,
-            ).withDesc("任务触发服务端限流或连续失败等异常保护后的挂起时长；填 0 表示异常后不额外挂起。")
+            ).withDesc("遇到请求过于频繁或连续失败时暂停多少分钟。填 0 不额外等待。")
 
         /**
          * 异常通知开关
          */
         val errNotify: BooleanModelField =
             BooleanModelField("errNotify", "开启异常通知", false).withDesc(
-                "开启后，在连续网络异常、离线熔断等场景发送状态栏异常通知。",
+                "连续网络异常或任务进入离线状态时，在通知栏提醒你检查。",
             )
 
         val setMaxErrorCount: IntegerModelField =
             IntegerModelField("setMaxErrorCount", "异常次数阈值", 8).withDesc(
-                "网络或 RPC 连续异常达到该次数后进入离线冷却，并可结合异常通知提醒。",
+                "网络或请求连续出错达到这个次数后进入离线冷却。需要提醒时请一并开启异常通知。",
             )
 
         /**
@@ -298,7 +298,7 @@ class BaseModel : Model() {
          */
         val debugMode: BooleanModelField =
             BooleanModelField("debugMode", "开启RPC抓包", false).withDesc(
-                "抓包总开关。开启后自动记录模块主动 RPC、页面自然流量 RPC，并启动本地调试服务；关闭后停止抓包日志与转发。",
+                "记录任务和浏览页面时的请求与响应，并开启本地调试服务。日志可能包含个人信息，用完请关闭。关闭后也停止转发。",
             )
 
         /**
@@ -312,7 +312,7 @@ class BaseModel : Model() {
                 1,
                 null,
             ).withDesc(
-                "限制常规滚动日志归档文件的总容量；多进程共用的抓包日志保持单文件，由导出或清空操作管理。",
+                "设置普通归档日志最多占用多少 MB。抓包日志不计入此上限，需单独导出或清空。",
             )
 
         /**
@@ -320,7 +320,7 @@ class BaseModel : Model() {
          */
         val batteryPerm: BooleanModelField =
             BooleanModelField("batteryPerm", "检查模块电池优化豁免", false).withDesc(
-                "初始化时检查模块的电池优化豁免，缺失时记录日志；授权请通过模块首页的权限卡手动申请。",
+                "启动时检查是否已允许本应用不受电池优化限制。未授权时只记日志，可在首页权限卡中手动申请。",
             )
 
         /**
@@ -328,7 +328,7 @@ class BaseModel : Model() {
          */
         val recordLog: BooleanModelField =
             BooleanModelField("recordLog", "总览 | 记录 record 日志", false).withDesc(
-                "记录任务调度和执行摘要。",
+                "在总览中保留任务何时运行、做了什么以及执行结果。",
             )
 
         /**
@@ -336,18 +336,18 @@ class BaseModel : Model() {
          */
         val runtimeLog: BooleanModelField =
             BooleanModelField("runtimeLog", "记录 runtime 日志", false).withDesc(
-                "记录内部诊断日志，建议排障时开启。",
+                "记录更详细的运行过程，便于排查问题。日志会占用存储空间，排查后可关闭。",
             )
 
         /**
          * 是否显示气泡提示
          */
         val showToast: BooleanModelField =
-            BooleanModelField("showToast", "气泡提示", false)
+            BooleanModelField("showToast", "气泡提示", false).withDesc("运行时用短暂弹出的气泡显示提示。关闭后不再显示这些提示。")
 
         val toastPerfix: StringModelField =
             StringModelField("toastPerfix", "气泡前缀", "").withDesc(
-                "气泡提示前置文本，非空时会拼接在每条提示前。",
+                "在每条气泡提示前加上这段文字，例如账号别名。留空不加前缀。",
             )
 
         /**
@@ -355,7 +355,7 @@ class BaseModel : Model() {
          */
         val defaultCityCode: StringModelField =
             StringModelField("defaultCityCode", "默认城市代码", "").withDesc(
-                "城市定位失败时使用的默认城市代码（如 330100=杭州），留空则先尝试最近一次成功定位的城市；均不可用时跳过城市相关子任务。",
+                "定位失败时使用这个城市代码，例如杭州填 330100。留空则尝试上次定位的城市，仍无法确定时跳过相关任务。",
             )
 
         /**
@@ -363,7 +363,7 @@ class BaseModel : Model() {
          */
         val languageSimplifiedChinese: BooleanModelField =
             BooleanModelField("languageSimplifiedChinese", "只显示中文并设置时区", false).withDesc(
-                "启动时设置简体中文与对应时区。",
+                "启动时切换到简体中文并设置对应时区，可能影响日期和时间显示。",
             )
 
         /**
@@ -371,17 +371,17 @@ class BaseModel : Model() {
          */
         val enableOnGoing: BooleanModelField =
             BooleanModelField("enableOnGoing", "运行通知不可左滑删除", false).withDesc(
-                "开启后运行状态通知会标记为不可左滑删除，避免执行过程中被误清除。",
+                "将运行通知设为常驻，减少误滑清除。实际能否划掉取决于手机系统。",
             )
 
         val sendHookData: BooleanModelField =
             BooleanModelField("sendHookData", "启用Hook数据转发", false).withDesc(
-                "仅在抓包总开关开启时生效，把捕获到的 Host RPC 请求响应转发到指定调试地址。",
+                "开启抓包后，将请求和响应发送到指定地址。内容可能包含个人信息，请仅转发到你信任的设备。",
             )
 
         val sendHookDataUrl: StringModelField =
             StringModelField("sendHookDataUrl", "Hook数据转发地址", "http://127.0.0.1:9527/hook").withDesc(
-                "接收抓包数据的调试地址。",
+                "填写接收抓包数据的完整地址。默认指向本机，只有同时开启抓包和转发才会发送。",
             )
 
         /**
@@ -393,7 +393,7 @@ class BaseModel : Model() {
          */
         val customRpcScheduleEnable: BooleanModelField =
             BooleanModelField("customRpcScheduleEnable", "自定义RPC | 配置文件定时执行(慎用)", false).withDesc(
-                "按“RPC 调试”中的定时配置执行，请先确认请求内容。",
+                "按“RPC 调试”中设定的时间和次数自动发送请求，可能直接改变账号数据。开启前请逐项确认。",
             )
 
         /**

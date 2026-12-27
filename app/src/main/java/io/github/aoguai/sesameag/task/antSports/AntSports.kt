@@ -376,7 +376,7 @@ class AntSports : ModelTask() {
 
         // 行走路线
         modelFields.addField(BooleanModelField("walk", "行走路线 | 开启", false).withDesc(
-            "按所选主题、路线和循环策略自动行走并领取奖励。"
+            "使用可用步数沿路线行走并领奖。选哪条路线、是否重复走，由下方设置决定。"
         ).also { walk = it })
         modelFields.addField(
             ChoiceModelField(
@@ -384,11 +384,11 @@ class AntSports : ModelTask() {
                 "行走路线 | 主题",
                 WalkPathTheme.DA_MEI_ZHONG_GUO,
                 WalkPathTheme.nickNames
-            ).withDesc("普通主题筛选已走路线；选择自动主题时，按完成次数优先加入可用路线。显式路线配置优先。").also { walkPathTheme = it }
+            ).withDesc("普通主题在已走过的路线中选择；自动主题优先加入完成次数少的路线。指定路线时优先用指定路线。").also { walkPathTheme = it }
         )
         modelFields.addField(
             BooleanModelField("walkCustomPath", "行走路线 | 开启自定义路线", false).withDesc(
-                "使用“行走路线 | 自定义路线代码”指定路线，需开启“行走路线 | 开启”。"
+                "允许使用下方的单条路线代码。若还填写了自定义路线 ID 列表，以列表为准。"
             ).also { walkCustomPath = it }
         )
         modelFields.addField(
@@ -396,47 +396,47 @@ class AntSports : ModelTask() {
                 "walkCustomPathId",
                 "行走路线 | 自定义路线代码",
                 "p0002023122214520001"
-            ).withDesc("自定义路线代码。需开启“行走路线 | 开启”和“行走路线 | 开启自定义路线”。").also { walkCustomPathId = it }
+            ).withDesc("填写想走的路线代码。需开启行走路线和自定义路线，并留空自定义路线 ID 列表。").also { walkCustomPathId = it }
         )
         modelFields.addField(
             StringModelField(
                 "walkThemeIds",
                 "行走路线 | 自定义主题ID列表",
                 ""
-            ).withDesc("主题 ID 列表，支持逗号、空格或换行分隔；普通模式筛选已走路线，自动主题模式限定选线范围。").also { walkThemeIds = it }
+            ).withDesc("填写后优先使用这些主题。普通模式只选已走过的路线，自动模式只在这些主题中选。多个 ID 用逗号、空格或换行分隔。").also { walkThemeIds = it }
         )
         modelFields.addField(
             StringModelField(
                 "walkPathIds",
                 "行走路线 | 自定义路线ID列表",
                 ""
-            ).withDesc("限定可选择或加入的新版路线 ID，多个 ID 用逗号、空格或换行分隔。").also { walkPathIds = it }
+            ).withDesc("只选择或加入这些路线，优先于单条路线代码。多个 ID 用逗号、空格或换行分隔，留空则按其他路线设置选择。").also { walkPathIds = it }
         )
         modelFields.addField(
             BooleanModelField("walkThemeLoop", "行走路线 | 主题循环", false).withDesc(
-                "开启后在当前主题的用户已走路线中循环；路线循环开启时优先路线循环。"
+                "在当前主题内循环走已走过的路线。若同时开启路线循环，优先重复当前路线。"
             ).also { walkThemeLoop = it }
         )
         modelFields.addField(
             BooleanModelField("walkRouteLoop", "行走路线 | 路线循环", false).withDesc(
-                "重复行走当前路线；没有当前路线时使用已配置的路线。"
+                "走完后重复当前路线；没有当前路线时尝试使用已配置的路线。优先于主题循环。"
             ).also { walkRouteLoop = it }
         )
         modelFields.addField(
             BooleanModelField("walkReviveSteps", "行走路线 | 复活步数", false).withDesc(
-                "路线当日无可用步数时，尝试复活历史步数；耗尽后当天不再重复尝试。"
+                "当天没有可用步数时，使用复活机会找回以往步数继续行走。当天机会用完后停止。"
             ).also { walkReviveSteps = it }
         )
         modelFields.addField(
             BooleanModelField("walkReviveTask", "行走路线 | 复活任务", false).withDesc(
-                "复活次数不足时尝试完成复活任务。"
+                "开启“复活步数”后，尝试通过做任务补充复活机会。"
             ).also { walkReviveTask = it }
         )
 
         // 运动任务 & 能量球
         modelFields.addField(
             BooleanModelField("sportsTasks", "运动任务 | 开启", false).withDesc(
-                "执行运动任务面板中的签到、任务完成与奖励领取。"
+                "在运动任务页签到，完成可做的日常任务并领取奖励。"
             ).also { sportsTasksField = it }
         )
         modelFields.addField(
@@ -444,14 +444,14 @@ class AntSports : ModelTask() {
                 "sportsEnergyBubble",
                 "运动球 | 开启",
                 false
-            ).withDesc("完成首页推荐的运动球任务，可能需要滑块验证。").also { sportsEnergyBubble = it }
+            ).withDesc("参加运动首页推荐的运动球任务。若出现滑块验证，请在应用中手动完成。").also { sportsEnergyBubble = it }
         )
         modelFields.addField(
             BooleanModelField(
                 "sportsEnergyExchange",
                 "运动 | 能量兑换",
                 false
-            ).withDesc("自动兑换所选的纯能量虚拟权益；实付或下单商品需手动处理。").also { sportsEnergyExchange = it }
+            ).withDesc("用运动能量兑换已选的虚拟权益，需要实付或下单的商品仍由你手动处理。").also { sportsEnergyExchange = it }
         )
         modelFields.addField(
             SelectModelField(
@@ -460,56 +460,56 @@ class AntSports : ModelTask() {
                 LinkedHashSet<String?>()
             ) {
                 refreshSportsEnergyExchangeOptionsForSettings()
-            }.withDesc("勾选允许处理的运动能量兑换项，需开启“运动 | 能量兑换”。").also { sportsEnergyExchangeList = it }
+            }.withDesc("只勾选愿意用运动能量兑换的权益。需开启“能量兑换”，留空不兑换。").also { sportsEnergyExchangeList = it }
         )
 
         // 首页金币 & 捐步
         modelFields.addField(
             BooleanModelField("receiveCoinAsset", "能量气球 | 收取", false).withDesc(
-                "收取首页的能量气球和运动币。"
+                "收取运动首页可领的能量气球和运动币。"
             ).also { receiveCoinAssetField = it }
         )
-        modelFields.addField(BooleanModelField("threeHoursDonate", "人人3小时 | 健康能量捐赠", false)
+        modelFields.addField(BooleanModelField("threeHoursDonate", "人人3小时 | 健康能量捐赠", false).withDesc("将健康能量捐给符合条件的公益项目。每次扣多少取决于项目和所选档位。")
             .also { threeHoursDonate = it })
         modelFields.addField(ChoiceModelField("threeHoursDonateTier", "人人3小时 | 捐赠档位", 0,
-            arrayOf("第一档", "第二档", "第三档")).withDesc("按项目当前提供的档位捐赠。")
+            arrayOf("第一档", "第二档", "第三档")).withDesc("选择每次捐赠的档位。同一档在不同项目中可能消耗不同数量的健康能量。")
             .also { threeHoursDonateTier = it })
         modelFields.addField(IntegerModelField("threeHoursDonateCount", "人人3小时 | 每日捐赠次数", 1, -1, 10_000_000)
-            .withDesc("-1 持续捐赠，成功捐赠不再发放公益时奖励时停止当天自动捐赠；0 不捐赠。")
+            .withDesc("填正数限制每天捐几次，填 0 不捐。填 -1 会持续捐赠，直到成功捐赠不再获得公益时奖励或无法继续。")
             .also { threeHoursDonateCount = it })
-        modelFields.addField(BooleanModelField("threeHoursVote", "人人3小时 | 今日热议投票", false)
+        modelFields.addField(BooleanModelField("threeHoursVote", "人人3小时 | 今日热议投票", false).withDesc("以你的账号为当天的热议话题投票。想自己选择立场时请关闭。")
             .also { threeHoursVote = it })
         modelFields.addField(ChoiceModelField("threeHoursVoteStrategy", "人人3小时 | 投票策略", 0,
-            arrayOf("随机", "选择人数最多", "第一项", "第二项")).also { threeHoursVoteStrategy = it })
-        modelFields.addField(BooleanModelField("threeHoursWish", "人人3小时 | 天天正能量心愿助力", false)
+            arrayOf("随机", "选择人数最多", "第一项", "第二项")).withDesc("可固定投第一项或第二项，也可随机投票。选“人数最多”时，票数相同或无法比较就随机选。").also { threeHoursVoteStrategy = it })
+        modelFields.addField(BooleanModelField("threeHoursWish", "人人3小时 | 天天正能量心愿助力", false).withDesc("为“天天正能量”中的心愿点赞助力，已确认助力的心愿不再重复提交。")
             .also { threeHoursWish = it })
-        modelFields.addField(BooleanModelField("threeHoursSteps", "人人3小时 | 捐步", false)
+        modelFields.addField(BooleanModelField("threeHoursSteps", "人人3小时 | 捐步", false).withDesc("将今天尚可捐出的步数捐给“人人3小时”。这项捐步与下方的旧版捐步分开设置。")
             .also { threeHoursSteps = it })
 
         // 健康岛任务
         modelFields.addField(
             BooleanModelField("neverlandTask", "健康岛 | 任务", false).withDesc(
-                "执行健康岛签到、任务大厅、浏览任务和泡泡领取。"
+                "在健康岛签到，完成任务大厅和浏览任务，并收取泡泡。走路建造需单独开启。"
             ).also { neverlandTask = it }
         )
         modelFields.addField(
             BooleanModelField("neverlandGrid", "健康岛 | 自动走路建造", false).withDesc(
-                "自动在健康岛走路建造，优先消耗可用能量并按最大可用倍数建造。"
+                "用健康岛能量走路建造，按当前可用的最大倍数消耗能量。可在下方限制每日建造次数。"
             ).also { neverlandGrid = it }
         )
         modelFields.addField(
             BooleanModelField("neverlandAutoReward", "健康岛 | 自动领奖", false).withDesc(
-                "开启后在新游戏模式岛屿完成时自动选择奖励；明确非重试错误会记录并尝试下一个奖励。"
+                "岛屿建造完成后替你选择奖励。若首选明确无法领取，可能改领其他奖励。想自己挑选时请关闭。"
             ).also { neverlandAutoReward = it }
         )
         modelFields.addField(
             BooleanModelField("neverlandPreferMedal", "健康岛 | 优先奖牌", false).withDesc(
-                "开启后，健康岛自动领奖时优先选择名称包含“奖牌”的奖励，否则选择服务端返回的首个奖励。需开启“健康岛 | 自动领奖”。"
+                "自动领奖时优先选择名称中有“奖牌”的奖励。关闭或没有奖牌时按页面顺序选择。"
             ).also { neverlandPreferMedal = it }
         )
         modelFields.addField(
             IntegerModelField("neverlandGridStepCount", "健康岛 | 今日建造安全上限", 20).withDesc(
-                "健康岛当天最多执行的建造次数；0 表示不按次数限制，改由能量不足或服务端限制停止。"
+                "限制健康岛每天建造的次数，不是能量总量。填 0 不限次数，能量不足或活动不允许时才停止。"
             )
                 .also { neverlandGridStepCount = it }
         )
@@ -517,12 +517,12 @@ class AntSports : ModelTask() {
         // 抢好友相关
         modelFields.addField(
             BooleanModelField("battleForFriends", "抢好友 | 开启", false).withDesc(
-                "执行抢好友大战主页收益收取与抢购好友逻辑。"
+                "参加抢好友大战，收取收益并按下方名单规则抢购好友。"
             ).also { battleForFriends = it }
         )
         modelFields.addField(
             BooleanModelField("battleAutoUnlockRoom", "抢好友 | 自动解锁场地", false).withDesc(
-                "抢购好友前，若可购买新训练室且能量足够，则自动解锁并刷新主页状态。"
+                "抢购好友前，能量足够时会先花能量解锁新的训练室。"
             ).also { battleAutoUnlockRoom = it }
         )
         modelFields.addField(
@@ -531,52 +531,52 @@ class AntSports : ModelTask() {
                 "抢好友 | 动作",
                 BattleForFriendType.ROB,
                 BattleForFriendType.nickNames
-            ).withDesc("决定好友列表是“选中抢”还是“选中不抢”。需开启“抢好友 | 开启”。").also { battleForFriendType = it }
+            ).withDesc("“选中抢”只抢购名单内的好友；“选中不抢”会抢购名单以外的好友。").also { battleForFriendType = it }
         )
         modelFields.addField(
             FriendSelectionModelField(
                 "originBossIdList",
                 "抢好友 | 好友列表"
-            ).withDesc("配置抢好友规则作用的好友名单，名单解释方式由“抢好友 | 动作”决定。").also { originBossIdList = it }
+            ).withDesc("按上方动作选择要抢购或跳过的好友。使用排除名单时，留空将不排除任何好友。").also { originBossIdList = it }
         )
 
         // 训练好友相关
         modelFields.addField(
             BooleanModelField("trainFriend", "抢好友 | 训练好友", false).withDesc(
-                "在抢好友大战中自动训练空闲好友。需开启“抢好友 | 开启”。"
+                "开启抢好友后，自动安排空闲好友参加训练。"
             ).also { trainFriend = it }
         )
         modelFields.addField(
             IntegerModelField("zeroCoinLimit", "抢好友 | 训练0金币止损次数", 5, 0, 100).withDesc(
-                "连续收取 0 金币达到次数后，当天停止继续训练好友，设为 0 表示不限制。需开启“抢好友 | 训练好友”。"
+                "连续这么多次训练收取到 0 金币后，当天停止训练。填 0 取消这项限制。"
             )
                 .also { zeroCoinLimit = it }
         )
 
         // 文体中心 & 捐步 & 步数同步
         modelFields.addField(BooleanModelField("tiyubiz", "文体中心 | 开启", false).withDesc(
-            "执行文体中心签到、任务、奖励领取和走路挑战赛线上赛。"
+            "在文体中心签到、做任务、领奖，并参加走路挑战赛线上赛。"
         ).also { tiyubiz = it })
         modelFields.addField(
             IntegerModelField("minExchangeCount", "旧版捐步 | 最小步数", 0, 0, 100000).withDesc(
-                "旧版捐步兑换的触发阈值；设为 0 关闭该流程，最晚时间前不足阈值会继续累积。"
+                "累计到多少步才参加旧版捐步兑换。填 0 关闭；步数不足时是否仍捐，由最晚时间决定。"
             ).also { minExchangeCount = it }
         )
         modelFields.addField(
             HourOfDayModelField("earliestSyncStepTime", "同步步数 | 最早同步时间", "-1", allowDisable = true).withDesc(
-                "允许开始同步自定义步数的最早时间，仅在自定义同步步数大于 0 时生效；填 -1 关闭时间触发。"
+                "仅当自定义步数大于 0 时生效。填 -1 取消开始时间限制，不会关闭步数同步。"
             )
                 .also { earliestSyncStepTime = it }
         )
         modelFields.addField(
             HourOfDayModelField("latestExchangeTime", "旧版捐步 | 最晚时间", "-1", allowDisable = true, allowDayEnd = true).withDesc(
-                "旧版捐步兑换的最晚等待时间；支持 24:00 作为日终截止，填 -1 后不足最小捐步时不会按截止时间强制处理。"
+                "到此时间时，即使未达到最小步数也会尝试旧版捐步。可选 24:00；填 -1 则只在步数达标时捐。"
             )
                 .also { latestExchangeTime = it }
         )
         modelFields.addField(
             IntegerModelField("syncStepCount", "同步步数 | 自定义步数", 0, 0, 100000).withDesc(
-                "在当前真实步数基础上额外增加的步数基数，运行时会随机上浮 0~1999，设为 0 关闭自定义同步。"
+                "在实际步数上额外增加的步数，还会随机多加 0～1999 步。会改变同步到账号的步数，填 0 关闭。"
             ).also { syncStepCount = it }
         )
 
@@ -3904,8 +3904,8 @@ class AntSports : ModelTask() {
             pathIds = configuredPathIds.ifEmpty { legacyPathIds },
             themeLoop = ::walkThemeLoop.isInitialized && walkThemeLoop.value == true,
             routeLoop = ::walkRouteLoop.isInitialized && walkRouteLoop.value == true,
-            reviveSteps = !::walkReviveSteps.isInitialized || walkReviveSteps.value == true,
-            reviveTask = !::walkReviveTask.isInitialized || walkReviveTask.value == true
+            reviveSteps = ::walkReviveSteps.isInitialized && walkReviveSteps.value == true,
+            reviveTask = ::walkReviveTask.isInitialized && walkReviveTask.value == true
         )
     }
 
@@ -8674,7 +8674,7 @@ class AntSports : ModelTask() {
                 handledMapIds.add(mapId)
                 val branchId = map.optString("branchId", "MASTER").ifBlank { "MASTER" }
                 val mapName = map.optString("mapName", mapId)
-                if (!::neverlandAutoReward.isInitialized || neverlandAutoReward.value == true) {
+                if (::neverlandAutoReward.isInitialized && neverlandAutoReward.value == true) {
                     Log.sports("健康岛[$mapName]已完成待领奖，尝试优先领取奖励")
                     tryChooseMapReward(branchId, mapId, source)
                 } else {
@@ -8837,7 +8837,7 @@ class AntSports : ModelTask() {
                     if (isNeverlandMapFinished(mapStatus, mapEnergyProcess, mapEnergyFinal)) {
                         Log.sports("健康岛[$currentMapName]已完成，准备领奖与切换岛屿")
                         neverlandPickAllBubble(source)
-                        if (!::neverlandAutoReward.isInitialized || neverlandAutoReward.value == true) {
+                        if (::neverlandAutoReward.isInitialized && neverlandAutoReward.value == true) {
                             tryChooseMapReward(branchId, mapId, source)
                         } else {
                             Log.sports("健康岛自动领奖已关闭，跳过[$currentMapName]")
@@ -8979,7 +8979,7 @@ class AntSports : ModelTask() {
                 }
                 Log.sports("健康岛[$latestMapName]建造已完成，结束前尝试领奖与切换岛屿")
                 neverlandPickAllBubble(source)
-                if (!::neverlandAutoReward.isInitialized || neverlandAutoReward.value == true) {
+                if (::neverlandAutoReward.isInitialized && neverlandAutoReward.value == true) {
                     tryChooseMapReward(latestBranchId, latestMapId, source)
                 } else {
                     Log.sports("健康岛自动领奖已关闭，跳过[$latestMapName]")
@@ -9112,7 +9112,7 @@ class AntSports : ModelTask() {
         }
 
         private fun orderNeverlandRewards(rewards: List<NeverlandRewardCandidate>): List<NeverlandRewardCandidate> {
-            if (!::neverlandPreferMedal.isInitialized || neverlandPreferMedal.value == true) {
+            if (::neverlandPreferMedal.isInitialized && neverlandPreferMedal.value == true) {
                 val medal = rewards.firstOrNull { it.name.contains("奖牌") }
                 if (medal != null) {
                     return listOf(medal) + rewards.filterNot { it.rewardId == medal.rewardId }
