@@ -165,6 +165,10 @@ object AntSesameCreditRpcCall {
         "com.antgroup.zmxy.zmmemberop.biz.rpc.activity.ZmlSplitActivityRpcManager.sign", "[null]",
     )
 
+    fun assistSplitActivity(): String = RequestManager.requestString(
+        "com.antgroup.zmxy.zmmemberop.biz.rpc.activity.ZmlSplitActivityRpcManager.assist", "[null]",
+    )
+
     fun querySmallGoals(): String = RequestManager.requestString(
         "com.antgroup.zmxy.zmmemberop.biz.rpc.smallgoal.SmallGoalRpcManager.queryGoalList", "[{}]",
     )
@@ -682,6 +686,20 @@ object AntSesameCreditRpcCall {
                 .put("source", "zhimaxinyong")
             return RequestManager.requestString(
                 "alipay.membertangram.biz.rpc.newtaskcenter.signStatusQuery",
+                JSONArray().put(args).toString()
+            )
+        }
+
+        @JvmStatic
+        fun newTaskCenterDoSign(bizNo: String = "", token: String = ""): String {
+            val args = JSONObject()
+                .put("activityId", "SIGN_TASK_CENTER")
+                .put("signSceneCode", "")
+                .put("source", "yuebao")
+            if (bizNo.isNotBlank()) args.put("bizNo", bizNo)
+            if (token.isNotBlank()) args.put("token", token)
+            return RequestManager.requestString(
+                "alipay.membertangram.biz.rpc.newtaskcenter.doSign",
                 JSONArray().put(args).toString()
             )
         }
