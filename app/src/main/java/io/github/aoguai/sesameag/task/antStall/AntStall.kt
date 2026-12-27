@@ -9,6 +9,7 @@ import io.github.aoguai.sesameag.entity.friend.FriendCapabilityState
 import io.github.aoguai.sesameag.entity.friend.FriendRelation
 import io.github.aoguai.sesameag.hook.AccountSessionCoordinator
 import io.github.aoguai.sesameag.hook.ApplicationHook
+import io.github.aoguai.sesameag.hook.ApplicationHookConstants
 import io.github.aoguai.sesameag.hook.keepalive.PersistentLaunchPolicy
 import io.github.aoguai.sesameag.hook.keepalive.PersistentSchedule
 import io.github.aoguai.sesameag.hook.keepalive.PersistentScheduleDefaults
@@ -26,6 +27,7 @@ import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField
 import io.github.aoguai.sesameag.model.withDesc
 import io.github.aoguai.sesameag.task.ModelTask
 import io.github.aoguai.sesameag.task.TaskExecutionOutcome
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.TaskStatus
 import io.github.aoguai.sesameag.task.antOrchard.UrlUtil
 import io.github.aoguai.sesameag.task.common.DeferredReason
@@ -311,7 +313,7 @@ class AntStall : ModelTask() {
             addField(
                 BooleanModelField("stallAutoOpen", "摆摊 | 开启", false)
                     .withDesc(
-                        "自动将空闲小摊派到好友村庄摆摊。",
+                        "把空闲的小摊摆到符合下方名单规则的好友村庄。",
                     ).also { stallAutoOpen = it },
             )
             addField(
@@ -320,14 +322,14 @@ class AntStall : ModelTask() {
                     "摆摊 | 动作",
                     StallOpenType.OPEN,
                     StallOpenType.nickNames,
-                ).withDesc("决定“摆摊 | 好友列表”是作为允许名单还是排除名单。需开启“摆摊 | 开启”。")
+                ).withDesc("“选中摆摊”只去名单内的村庄；“选中不摆摊”会去名单以外的村庄。")
                     .also { stallOpenType = it },
             )
             addField(
                 FriendSelectionModelField(
                     "stallOpenList",
                     "摆摊 | 好友列表",
-                ).withDesc("配置摆摊规则作用的好友村庄名单。需开启“摆摊 | 开启”。")
+                ).withDesc("选择要去或避开的好友村庄，具体取决于摆摊动作。只去选中好友时，留空就不摆摊。")
                     .also { stallOpenList = it },
             )
             addField(
@@ -335,7 +337,7 @@ class AntStall : ModelTask() {
                     "stallAutoClose",
                     "收摊 | 开启",
                     false,
-                ).withDesc("按设定摆摊时长自动收回自己的小摊，并可衔接再次摆摊。")
+                ).withDesc("自己的小摊摆满指定时间后收回。若同时开启摆摊，收回后还会尝试重新摆出。")
                     .also { stallAutoClose = it },
             )
             addField(
@@ -345,7 +347,7 @@ class AntStall : ModelTask() {
                     120,
                     0,
                     null,
-                ).withDesc("单个摊位摆出多久后自动收摊；需开启“收摊 | 开启”。")
+                ).withDesc("每个小摊从摆出起单独计时。达到设定分钟数后，自动收摊时会将它收回。")
                     .also { stallSelfOpenTime = it },
             )
             addField(
@@ -353,23 +355,23 @@ class AntStall : ModelTask() {
                     "stallAutoTicket",
                     "贴罚单 | 开启",
                     false,
-                ).withDesc("自动巡逻并给符合条件的好友小摊贴罚单。")
+                ).withDesc("巡查好友的小摊，给符合条件且在指定范围内的摊位贴罚单。可能影响好友收益。")
                     .also { stallAutoTicket = it },
             )
             addField(
                 ChoiceModelField(
                     "stallTicketType",
                     "贴罚单 | 动作",
-                    StallTicketType.DONT_TICKET,
+                    StallTicketType.TICKET,
                     StallTicketType.nickNames,
-                ).withDesc("决定“贴罚单 | 好友列表”是贴还是跳过。需开启“贴罚单 | 开启”。")
+                ).withDesc("“选中贴罚单”只对名单内的好友操作；“选中不贴罚单”会对名单外的好友操作。")
                     .also { stallTicketType = it },
             )
             addField(
                 FriendSelectionModelField(
                     "stallTicketList",
                     "贴罚单 | 好友列表",
-                ).withDesc("配置贴罚单规则作用的好友名单。需开启“贴罚单 | 开启”。")
+                ).withDesc("选择要贴罚单或要排除的好友。使用排除名单时，留空将不排除任何好友。")
                     .also { stallTicketList = it },
             )
             addField(
@@ -377,23 +379,23 @@ class AntStall : ModelTask() {
                     "stallThrowManure",
                     "丢肥料 | 开启",
                     false,
-                ).withDesc("按名单规则自动给动态中的好友丢肥料。")
+                ).withDesc("根据新村动态，向符合下方名单规则的好友丢肥料。")
                     .also { stallThrowManure = it },
             )
             addField(
                 ChoiceModelField(
                     "stallThrowManureType",
                     "丢肥料 | 动作",
-                    StallThrowManureType.DONT_THROW,
+                    StallThrowManureType.THROW,
                     StallThrowManureType.nickNames,
-                ).withDesc("决定“丢肥料 | 好友列表”是丢还是跳过。需开启“丢肥料 | 开启”。")
+                ).withDesc("“选中丢肥料”只对名单内的好友操作；“选中不丢肥料”会对名单外的好友操作。")
                     .also { stallThrowManureType = it },
             )
             addField(
                 FriendSelectionModelField(
                     "stallThrowManureList",
                     "丢肥料 | 好友列表",
-                ).withDesc("配置丢肥料规则作用的好友名单。需开启“丢肥料 | 开启”。")
+                ).withDesc("选择要丢肥料或要排除的好友。使用排除名单时，留空将不排除任何好友。")
                     .also { stallThrowManureList = it },
             )
             addField(
@@ -401,7 +403,7 @@ class AntStall : ModelTask() {
                     "stallInviteShop",
                     "邀请摆摊 | 开启",
                     false,
-                ).withDesc("自家有空位或请走别人后，自动邀请好友来你家摆摊。")
+                ).withDesc("自家出现空摊位时，邀请符合名单规则的好友来摆摊。请走小摊后也可能发送邀请。")
                     .also { stallInviteShop = it },
             )
             addField(
@@ -410,14 +412,14 @@ class AntStall : ModelTask() {
                     "邀请摆摊 | 动作",
                     StallInviteShopType.INVITE,
                     StallInviteShopType.nickNames,
-                ).withDesc("决定“邀请摆摊 | 好友列表”是邀请还是排除。需开启“邀请摆摊 | 开启”。")
+                ).withDesc("“选中邀请”只邀请名单内的好友；“选中不邀请”会邀请名单外的好友。")
                     .also { stallInviteShopType = it },
             )
             addField(
                 FriendSelectionModelField(
                     "stallInviteShopList",
                     "邀请摆摊 | 好友列表",
-                ).withDesc("配置允许自动邀请来摆摊的好友名单。需开启“邀请摆摊 | 开启”。")
+                ).withDesc("选择要邀请或避开的好友。使用排除名单时，留空将不排除任何好友。")
                     .also { stallInviteShopList = it },
             )
             addField(
@@ -425,7 +427,7 @@ class AntStall : ModelTask() {
                     "stallAllowOpenReject",
                     "请走小摊 | 开启",
                     false,
-                ).withDesc("按时长、黑白名单规则自动请走占位小摊。")
+                ).withDesc("请走在你家摆摊超时的好友。白名单可继续摆摊，黑名单无需等到超时。")
                     .also { stallAllowOpenReject = it },
             )
             addField(
@@ -435,27 +437,27 @@ class AntStall : ModelTask() {
                     121,
                     0,
                     null,
-                ).withDesc("好友在你家摆摊超过该时长后会被自动请走；白名单除外。需开启“请走小摊 | 开启”。")
+                ).withDesc("好友在你家摆摊超过多少分钟后请走。仅在开启“请走小摊”时生效，白名单不受此限制。")
                     .also { stallAllowOpenTime = it },
             )
             addField(
                 FriendSelectionModelField(
                     "stallWhiteList",
                     "请走小摊 | 白名单(超时也不赶)",
-                ).withDesc("这些好友即使超时也不会被请走。需开启“请走小摊 | 开启”。")
+                ).withDesc("这些好友即使超时也能继续摆摊。同时出现在黑名单时，优先按白名单保留。")
                     .also { stallWhiteList = it },
             )
             addField(
                 FriendSelectionModelField(
                     "stallBlackList",
                     "请走小摊 | 黑名单(不超时也赶)",
-                ).withDesc("这些好友即使未超时也会被立即请走。需开启“请走小摊 | 开启”。")
+                ).withDesc("开启“请走小摊”后，不等超时就请走这些好友的摊位，白名单中的好友除外。")
                     .also { stallBlackList = it },
             )
             addField(
                 BooleanModelField("stallAutoTask", "新村任务 | 开启", false)
                     .withDesc(
-                        "执行新村签到、可自动完成的每日任务及部分特殊任务。",
+                        "自动签到并完成可做的新村日常和福利任务。领取任务奖励和邀请好友开通需分别开启。",
                     ).also { stallAutoTask = it },
             )
             addField(
@@ -463,19 +465,19 @@ class AntStall : ModelTask() {
                     "stallReceiveAward",
                     "新村任务 | 领奖",
                     false,
-                ).withDesc("自动领取已完成新村任务的奖励。建议配合“新村任务 | 开启”一起开启。")
+                ).withDesc("需开启“新村任务”。完成任务后领取待领奖励，关闭时保留给你手动领取。")
                     .also { stallReceiveAward = it },
             )
             addField(
                 BooleanModelField("stallDonate", "公益捐赠 | 开启", false)
                     .withDesc(
-                        "金币满足条件时自动向新村公益项目捐赠。",
+                        "金币达到项目要求时，自动把新村金币捐给公益项目。",
                     ).also { stallDonate = it },
             )
             addField(
                 BooleanModelField("roadmap", "新村进度 | 进入下一村", false)
                     .withDesc(
-                        "发现可解锁的新村时自动进入打卡，每个村每天只处理一次。",
+                        "有新村可以解锁时，自动前往下一村打卡。每个村每天最多处理一次。",
                     ).also { roadmap = it },
             )
             addField(
@@ -483,27 +485,27 @@ class AntStall : ModelTask() {
                     "stallInviteRegister",
                     "新村任务 | 邀请好友开通",
                     false,
-                ).withDesc("在自动任务中尝试邀请指定好友开通蚂蚁新村。需开启“新村任务 | 开启”。")
+                ).withDesc("做新村任务时，向下方选中的好友发送开通新村的邀请。需开启“新村任务”。")
                     .also { stallInviteRegister = it },
             )
             addField(
                 FriendSelectionModelField(
                     "stallInviteRegisterList",
                     "新村任务 | 邀请好友列表",
-                ).withDesc("仅邀请列表中的好友开通新村。需开启“新村任务 | 邀请好友开通”。")
+                ).withDesc("只邀请选中的好友开通新村，留空不邀请。这份名单与邀请好友摆摊的名单分开。")
                     .also { stallInviteRegisterList = it },
             )
             addField(
                 BooleanModelField("stallAssistFriend", "好友助力 | 开启", false)
                     .withDesc(
-                        "为列表中的好友助力。",
+                        "使用自己的新村助力机会，为下方选中的好友助力。",
                     ).also { stallAssistFriend = it },
             )
             addField(
                 FriendSelectionModelField(
                     "assistFriendList",
                     "好友助力 | 好友列表",
-                ).withDesc("配置允许自动新村助力的好友列表。需开启“好友助力 | 开启”。")
+                ).withDesc("只为选中的好友助力。未选好友或关闭“好友助力”时不执行。")
                     .also { assistFriendList = it },
             )
         }
@@ -701,6 +703,7 @@ class AntStall : ModelTask() {
             }
 
             val friendRankList = json.getJSONArray("friendRankList")
+            val stopped = TaskBlacklist.getBlacklist(STALL_TASK_BLACKLIST_MODULE)
             for (i in (0 until friendRankList.length()).shuffled()) {
                 val friend = friendRankList.optJSONObject(i)
                 val friendUserId = friend?.opt("userId") as? String
@@ -714,7 +717,8 @@ class AntStall : ModelTask() {
                     isInviteShop = !isInviteShop
                 }
 
-                if (!isInviteShop || sentUserId.contains(friendUserId)) {
+                val inviteKey = "inviteOpen:$friendUserId"
+                if (!isInviteShop || sentUserId.contains(friendUserId) || inviteKey in stopped) {
                     continue
                 }
                 if (FriendGuard.shouldSkipFriend(friendUserId, TAG, "邀请摆摊")) {
@@ -726,6 +730,7 @@ class AntStall : ModelTask() {
                     val responseText = AntStallRpcCall.oneKeyInviteOpenShop(friendUserId, seatId)
                     if (responseText.isBlank()) {
                         reservedInviteShopUserIds.remove(friendUserId)
+                        if (!ApplicationHookConstants.isOffline()) TaskExecutionReport.current()?.recordException()
                         Log.error(TAG, "邀请[${UserMap.getMaskName(friendUserId)}]开店返回空")
                         continue
                     }
@@ -733,18 +738,27 @@ class AntStall : ModelTask() {
                 } catch (e: Exception) {
                     reservedInviteShopUserIds.remove(friendUserId)
                     if (e is InterruptedException || e is CancellationException) throw e
+                    if (!ApplicationHookConstants.isOffline()) TaskExecutionReport.current()?.recordException()
                     Log.printStackTrace(TAG, "邀请[${UserMap.getMaskName(friendUserId)}]开店异常:", e)
                     continue
                 }
-                if (inviteJson.optString("resultCode") == "B_OPEN_SHOP_LIMIT") {
+                val inviteCode = inviteJson.optString("resultCode")
+                if (inviteCode == "B_OPEN_SHOP_LIMIT") {
                     Log.stall("邀请[${UserMap.getMaskName(friendUserId)}]开店受限：同一好友新村只能摆一个小摊，跳过")
                     continue
                 }
-                if (ResChecker.checkRes(TAG, inviteJson)) {
+                if (inviteCode != "S_TR_ERROR" && ResChecker.checkRes(TAG, inviteJson)) {
                     Log.stall("蚂蚁新村⛪邀请[${UserMap.getMaskName(friendUserId)}]开店成功")
                     return
                 }
                 reservedInviteShopUserIds.remove(friendUserId)
+                if (ApplicationHookConstants.isOffline()) return
+                TaskExecutionReport.current()?.ensureCurrent()
+                TaskExecutionReport.current()?.recordException()
+                if (inviteCode == "S_TR_ERROR") {
+                    // 两个摊位共享同一好友的当日停止记录，不影响其他好友。
+                    TaskBlacklist.addBlacklistEntry(STALL_TASK_BLACKLIST_MODULE, inviteKey)
+                }
                 Log.error(
                     TAG, "邀请[${UserMap.getMaskName(friendUserId)}]开店失败[${inviteJson.optString("resultCode")}]: ${
                         inviteJson.optString("errorMessage").ifBlank { inviteJson.optString("resultDesc") }
@@ -1522,9 +1536,31 @@ class AntStall : ModelTask() {
 
         override fun query(): JSONObject {
             val response = AntStallRpcCall.taskList()
-            return JsonUtil.parseJSONObjectOrNull(response) ?: JSONObject()
+            val root = JsonUtil.parseJSONObjectOrNull(response) ?: return JSONObject()
                 .put("success", false)
                 .put("resultDesc", "taskList返回空或无法解析")
+            if (ResChecker.checkRes(TAG, root)) {
+                try {
+                    val benefit = JsonUtil.parseJSONObjectOrNull(AntStallRpcCall.taskBenefit())
+                    if (benefit != null && ResChecker.checkRes(TAG, benefit)) {
+                        val current = root.optJSONArray("taskModels") ?: JSONArray().also { root.put("taskModels", it) }
+                        val extra = benefit.optJSONArray("taskModels")
+                        if (extra != null) {
+                            val seen = (0 until current.length()).mapNotNull { current.optJSONObject(it)?.optString("taskType") }.toMutableSet()
+                            for (i in 0 until extra.length()) {
+                                val task = extra.optJSONObject(i) ?: continue
+                                val type = task.optString("taskType").trim()
+                                if (type.isBlank() || !seen.add(type)) continue
+                                current.put(task)
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException || t is InterruptedException) throw t
+                    Log.error(TAG, "新村 task.benefit 合并失败: ${t.message}")
+                }
+            }
+            return root
         }
 
         override fun isQuerySuccess(response: JSONObject): Boolean {

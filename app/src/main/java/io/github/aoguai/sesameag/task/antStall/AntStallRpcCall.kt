@@ -138,6 +138,13 @@ object AntStallRpcCall {
         )
     }
 
+    fun taskBenefit(): String {
+        return RequestManager.requestString(
+            "com.alipay.antstall.task.benefit",
+            "[{\"source\":\"$BASE_SOURCE\",\"systemType\":\"android\",\"version\":\"$VERSION\"}]"
+        )
+    }
+
     /**
      * @brief 今日签到
      * @return 响应字符串
