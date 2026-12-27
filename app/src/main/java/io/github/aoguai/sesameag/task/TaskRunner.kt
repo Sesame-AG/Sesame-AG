@@ -134,7 +134,9 @@ class CoroutineTaskRunner(allModels: List<Model>) {
                     break
                 }
                 val round = roundIndex + 1
-                executeRound(round, rounds, status)
+                withContext(TaskExecutionReport().context) {
+                    executeRound(round, rounds, status)
+                }
             }
 
             val finalCheck = runSessionCheck()

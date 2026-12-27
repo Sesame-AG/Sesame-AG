@@ -4,6 +4,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.util.regex.Pattern
 import java.util.concurrent.ConcurrentHashMap
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -133,6 +134,12 @@ object ResChecker {
             
             // 特殊情况：如果是"人数过多"或"小鸡睡觉"等系统状态，我们认为这不是一个需要记录的"失败"
             val failureInfo = extractFailureInfo(jo)
+            if (failureInfo.resultDesc.contains("暂时无法使用蚂蚁森林")) {
+                TaskExecutionReport.current()?.let { report ->
+                    report.forestWritesRestricted.set(true)
+                    report.recordException()
+                }
+            }
             RpcOfflineRisk.enterOfflineIfNeeded(tag, jo)
             if (isSilentFailure(failureInfo)) {
                 return false // 返回false，但不打印错误日志

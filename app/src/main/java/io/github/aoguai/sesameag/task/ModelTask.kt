@@ -484,6 +484,11 @@ abstract class ModelTask : Model() {
         rejectExisting: Boolean,
     ): Deferred<TaskExecutionOutcome>? {
         val report = TaskExecutionReport()
+        if (!bypassExecutionChecks && !force) {
+            TaskExecutionReport.current()?.let { parent ->
+                if (parent.identity == report.identity) report.forestWritesRestricted = parent.forestWritesRestricted
+            }
+        }
         while (true) {
             report.ensureCurrent()
             val state = ensureTaskScope()

@@ -15,6 +15,7 @@ import io.github.aoguai.sesameag.model.withDesc
 import io.github.aoguai.sesameag.model.withPortScope
 import io.github.aoguai.sesameag.task.ModelTask
 import io.github.aoguai.sesameag.task.TaskCommon
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.ResChecker
 import io.github.aoguai.sesameag.util.TimeUtil
@@ -49,7 +50,7 @@ class AntCooperate : ModelTask() {
 
     private val cooperateWater =
         BooleanModelField("cooperateWater", "合种浇水 | 开启", false).withDesc(
-            "按“合种浇水 | 列表与单次克数”自动浇水；未配置浇水克数的合种会跳过。",
+            "用森林能量给列表中的普通合种浇水。真爱合种、组队合种和召唤队友分别设置。",
         )
     private val cooperateWaterList =
         SelectAndCountModelField(
@@ -57,7 +58,7 @@ class AntCooperate : ModelTask() {
             "合种浇水 | 列表与单次克数",
             LinkedHashMap<String?, Int?>(),
             { getList() },
-            "设置每个合种单次最多浇多少克；首次开启并执行一次后，返回设置页可刷新出合种列表。",
+            "为每个合种填写单次最多浇多少克，未设置的不浇。首次开启并运行一次后，返回这里刷新列表。",
         ).withPortScope(ConfigPortScope.ACCOUNT_PRIVATE)
     private val cooperateWaterTotalLimitList =
         SelectAndCountModelField(
@@ -65,28 +66,28 @@ class AntCooperate : ModelTask() {
             "合种浇水 | 总量限制",
             LinkedHashMap<String?, Int?>(),
             { getList() },
-            "限制每个合种的累计总浇水量；达到后即使当天还有额度也不再浇。",
+            "限制你为各合种累计浇水的克数。达到上限后，即使当天还有额度也不再浇水。",
         ).withPortScope(ConfigPortScope.ACCOUNT_PRIVATE)
     private val cooperateSendCooperateBeckon =
         BooleanModelField("cooperateSendCooperateBeckon", "合种 | 召唤队友浇水", false).withDesc(
-            "仅队长可用，18:00 后自动召唤还能浇水的队友；可单独开启，不依赖“合种浇水 | 开启”。",
+            "你是队长时，18:00 后提醒仍有浇水额度的队友。即使关闭普通合种浇水，也可以发送提醒。",
         )
     private val loveCooperateWater =
         BooleanModelField("loveCooperateWater", "真爱合种 | 开启浇水", false).withDesc(
-            "按服务端今日浇水记录补足每日目标。",
+            "用森林能量补足真爱合种的每日浇水目标，已手动浇过的部分也算在内。",
         )
     private val loveCooperateWaterNum =
         IntegerModelField("loveCooperateWaterNum", "真爱合种 | 每日浇水总量", 20).withDesc(
-            "包含当天已浇水量；剩余目标不足单次最小量20g时不再加量。",
+            "填写每天合计浇多少克。距离目标不足 20 克时不再浇水，避免超过目标。",
         )
     private val teamCooperateWaterNum =
         IntegerModelField("teamCooperateWaterNum", "组队合种 | 每日浇水总量(0关闭)", 0, 0, 5000).withDesc(
-            "组队合种每天目标浇水总量；填 0 关闭，实际会受官方剩余额度和当前能量限制。",
+            "每天给当前队伍浇水的目标克数。填 0 关闭，实际浇水量还取决于剩余额度和你的能量。",
         )
 
     private val teamCooperateWaterTotalLimit =
         IntegerModelField("teamCooperateWaterTotalLimit", "组队合种 | 累计浇水上限(g，0不限)", 0, 0, Int.MAX_VALUE).withDesc(
-            "限制本人在当前队伍的累计浇水量，按服务端totalEnergy计算；包含手动浇水，剩余不足10g时不再浇。",
+            "限制你在当前队伍累计浇水的克数，含手动浇水。填 0 不限，距离上限不足 10 克时停止。",
         ).withPortScope(ConfigPortScope.ACCOUNT_PRIVATE)
 
     override fun getFields(): ModelFields {
@@ -110,14 +111,15 @@ class AntCooperate : ModelTask() {
     override suspend fun runSuspend() {
         try {
             Log.forest("执行开始-${getName() ?: ""}")
+            val report = TaskExecutionReport.current()
 
             // 1. 真爱合种
-            if (loveCooperateWater.value == true) {
+            if (loveCooperateWater.value == true && report?.forestWritesRestricted?.get() != true) {
                 loveCooperateWater()
             }
 
             // 2. 组队合种
-            if ((teamCooperateWaterNum.value ?: 0) > 0) {
+            if ((teamCooperateWaterNum.value ?: 0) > 0 && report?.forestWritesRestricted?.get() != true) {
                 teamCooperateWater()
             }
             // 3. 普通合种/召唤队友浇水
@@ -126,7 +128,7 @@ class AntCooperate : ModelTask() {
             if (enableCooperateWater || enableCooperateBeckon) {
                 val queryUserCooperatePlantList = JSONObject(AntCooperateRpcCall.queryUserCooperatePlantList())
                 if (ResChecker.checkRes(TAG, queryUserCooperatePlantList)) {
-                    // 1. 获取当前能量，设为 var，因为浇水后本地需要扣减，否则下一个合种会误判能量充足
+                    // 使用服务端余额安排下一棵合种，不能把本次请求值当成实扣。
                     var userCurrentEnergy = queryUserCooperatePlantList.getInt("userCurrentEnergy")
                     val cooperatePlants = queryUserCooperatePlantList.getJSONArray("cooperatePlants")
                     Log.forest("获取合种列表成功: ${cooperatePlants.length()} 颗合种")
@@ -152,7 +154,7 @@ class AntCooperate : ModelTask() {
                             .getInstance(CooperateMap::class.java)
                             .add(cooperationId, name)
 
-                        if (!enableCooperateWater) {
+                        if (!enableCooperateWater || report?.forestWritesRestricted?.get() == true) {
                             continue
                         }
 
@@ -208,22 +210,46 @@ class AntCooperate : ModelTask() {
                                 .coerceAtMost(configPerRound)
                                 .coerceAtMost(userCurrentEnergy)
 
-                        Log.forest("[$name] 结算: 计划 $planToWater, 剩余限额 $waterDayLimit, 背包 $userCurrentEnergy -> 实际: $actualWater")
+                        Log.forest("[$name] 结算: 计划 $planToWater, 剩余限额 $waterDayLimit, 背包 $userCurrentEnergy -> 本次请求: $actualWater")
 
+                        if (report?.forestWritesRestricted?.get() == true) continue
                         if (actualWater <= 0) {
                             Log.forest("合种[$name]没有可执行的浇水额度")
                             continue
                         }
                         try {
                             val jo = JSONObject(AntCooperateRpcCall.cooperateWater(UserMap.currentUid, cooperationId, actualWater))
-                            if (jo.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
+                            if (ResChecker.checkRes(TAG, jo)) {
+                                // 通用成功和弹幕不包含可靠的实扣量，按同一合种的剩余额度确认。
+                                val refreshed = if (jo.has("userCurrentEnergy") && jo.has("cooperatePlants")) jo
+                                    else JSONObject(AntCooperateRpcCall.queryUserCooperatePlantList())
+                                val valid = refreshed === jo || ResChecker.checkRes(TAG, refreshed)
+                                val balance = if (valid) refreshed.optInt("userCurrentEnergy", -1) else -1
+                                if (balance >= 0) userCurrentEnergy = balance else enableCooperateWater = false
+                                val plants = if (valid) refreshed.optJSONArray("cooperatePlants") else null
+                                val updated = plants?.let { list ->
+                                    (0 until list.length()).firstNotNullOfOrNull { index ->
+                                        list.optJSONObject(index)?.takeIf { it.optString("cooperationId") == cooperationId }
+                                    }
+                                }
+                                val remaining = updated?.optInt("waterDayLimit", -1) ?: -1
+                                val spent = waterDayLimit - remaining
+                                if (remaining >= 0 && spent in 1..actualWater) {
+                                    Status.cooperateWaterToday(UserMap.currentUid, cooperationId)
+                                    Log.forest("合种浇水🚿[$name]本次确认${spent}g ${jo.optString("barrageText")}")
+                                } else {
+                                    report?.recordException()
+                                    Log.error(TAG, "合种[$name]浇水受理，未确认实际数量：额度 $waterDayLimit → $remaining")
+                                }
+                                if (balance < 0) {
+                                    report?.recordException()
+                                    Log.error(TAG, "合种[$name]未确认剩余能量，停止本轮普通浇水")
+                                }
+                            } else if (jo.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
                                 enableCooperateWater = false
                                 Log.error(TAG, "合种浇水受限，停止本轮后续浇水")
-                            } else if (ResChecker.checkRes(TAG, jo)) {
-                                userCurrentEnergy -= actualWater
-                                Status.cooperateWaterToday(UserMap.currentUid, cooperationId)
-                                Log.forest("合种浇水🚿[$name]${jo.optString("barrageText")}")
                             } else {
+                                report?.recordException()
                                 Log.error(
                                     TAG,
                                     "module=合种 action=cooperateWater rpc=AntCooperateRpcCall.cooperateWater " +
@@ -233,6 +259,8 @@ class AntCooperate : ModelTask() {
                             }
                         } catch (t: Throwable) {
                             if (t is CancellationException || t is InterruptedException) throw t
+                            enableCooperateWater = false
+                            report?.recordException()
                             Log.printStackTrace(TAG, "cooperateWater err:", t)
                         }
                     }
@@ -312,6 +340,7 @@ class AntCooperate : ModelTask() {
             }
 
             try {
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
                 val waterJo = JSONObject(AntCooperateRpcCall.loveTeamWater(teamId, waterAmount))
                 if (!ResChecker.checkRes(TAG, waterJo)) {
                     Log.error(TAG, "真爱合种浇水失败 code=${waterJo.optString("resultCode")}")
@@ -427,6 +456,7 @@ class AntCooperate : ModelTask() {
             }
 
             if (!isTeam(homeJo)) {
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
                 switchedToTeamMode = true
                 val modeResponse = JSONObject(AntCooperateRpcCall.updateUserConfig(true))
                 if (!ResChecker.checkRes(TAG, modeResponse)) {
@@ -477,6 +507,7 @@ class AntCooperate : ModelTask() {
             }
 
             try {
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
                 val waterJo = JSONObject(AntCooperateRpcCall.teamWater(teamId, finalWaterAmount))
                 if (!ResChecker.checkRes(TAG, waterJo)) {
                     Log.error(TAG, "组队合种浇水失败 code=${waterJo.optString("resultCode")}")

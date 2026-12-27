@@ -133,7 +133,6 @@ import java.util.Random
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 import java.util.function.Supplier
 import kotlin.math.abs
@@ -144,8 +143,6 @@ import kotlin.math.min
  */
 class AntForest : ModelTask(), EnergyCollectCallback {
     private val taskCount = AtomicInteger(0)
-    // 仅绑定本轮执行报告，旧轮响应不能停止新轮或独立蹲点。
-    private val friendOperationRun = AtomicReference<Pair<TaskExecutionReport, AtomicBoolean>?>(null)
     private val forestTaskBlacklistModule = "蚂蚁森林"
     internal val plantTaskQueue = SerialTaskQueue()
     internal val forestReadQueue = SerialTaskQueue()
@@ -216,12 +213,14 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                     val watering = waterMemberPlant()
                     when {
                         watering.failureType != null -> TaskExecutionOutcome.FAILED
-                        watering.deferredReason != null -> TaskExecutionOutcome.DEFERRED
+                        watering.deferredUntil != null -> TaskExecutionOutcome.DEFERRED
+                        watering.deferredReason != null -> TaskExecutionOutcome.SKIPPED
                         else -> TaskExecutionOutcome.SUCCESS
                     }
                 }
+                result.interrupted -> TaskExecutionOutcome.CANCELLED
                 result.failureCount > 0 -> TaskExecutionOutcome.FAILED
-                result.deferredCount > 0 -> TaskExecutionOutcome.DEFERRED
+                result.deferredUntil != null -> TaskExecutionOutcome.DEFERRED
                 else -> TaskExecutionOutcome.FAILED
             }
         }
@@ -509,11 +508,11 @@ class AntForest : ModelTask(), EnergyCollectCallback {
     }
 
     internal fun isTakeLookEnergyEnabled(): Boolean {
-        return isCollectEnergyEnabled() && takeLookEnergy?.value != false
+        return isCollectEnergyEnabled() && takeLookEnergy?.value == true
     }
 
     internal fun isForestWateringEnabled(): Boolean {
-        return wateringEnabled?.value != false
+        return wateringEnabled?.value == true
     }
 
     internal fun tryStartWaterFriendsForStage(beforeCollect: Boolean): Boolean {
@@ -540,41 +539,41 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "collectEnergy",
                 "收集能量 | 开启",
                 false
-            ).withDesc("收取自己、好友及可访问 PK 森友的绿色能量球。").also { collectEnergy = it })
+            ).withDesc("自动收取自己和好友的绿色能量球。PK 榜森友需另外开启，浇水和道具使用也分别设置。").also { collectEnergy = it })
         modelFields.addField(
             BooleanModelField(
                 "batchRobEnergy",
                 "收集能量 | 一键收取",
                 false
-            ).withDesc("开启后在好友、PK好友页面收取多个成熟能量球时优先使用一键收取 RPC。").also { batchRobEnergy = it })
+            ).withDesc("好友或 PK 森友有多个成熟能量球时，优先一次收取。关闭后仍会按收能量设置逐个收取。").also { batchRobEnergy = it })
         modelFields.addField(
             BooleanModelField(
                 "takeLookEnergy",
                 "收集能量 | 是否启用找能量",
                 false
-            ).withDesc("开启后使用找能量接口；关闭时直接按现有流程继续好友与 PK 好友主页遍历。").also { takeLookEnergy = it })
+            ).withDesc("收能量时额外使用“找能量”查找可收的好友。关闭后仍会查看好友榜和已开启的 PK 榜。").also { takeLookEnergy = it })
         modelFields.addField(
             BooleanModelField(
                 "pkEnergy",
                 "能量PK榜 | 开启",
                 false
-            ).withDesc("开启后在赛季期间补充访问能量 PK 榜森友并收取可见能量。").also { pkEnergy = it })
+            ).withDesc("需开启“收集能量”。赛季期间还会访问 PK 榜上的森友，收取可见能量。").also { pkEnergy = it })
         modelFields.addField(
             BooleanModelField(
                 "energyPvpChallenge",
                 "能量挑战赛 | 开启",
                 false
-            ).withDesc("自动查询 1V1 能量挑战赛状态，并领取已结算的能量和勋章奖励。").also { energyPvpChallenge = it })
+            ).withDesc("查看 1 对 1 挑战赛，领取已结算的能量和勋章。换对手和每日竞猜需分别开启。").also { energyPvpChallenge = it })
         modelFields.addField(
             BooleanModelField("energyPvpSwitchDefender", "能量挑战赛 | 落后时使用换对手卡", false)
-                .withDesc("到达设定时间后，比赛进行中且我方能量低于对手时使用，每场最多尝试一次。")
+                .withDesc("比赛还在进行且你落后时，消耗一张换对手卡。需开启挑战赛，每场最多尝试一次。")
                 .also { energyPvpSwitchDefender = it })
         modelFields.addField(
-            TimePointModelField("energyPvpSwitchDefenderTime", "能量挑战赛 | 换对手卡最早使用时间", "2200")
+            TimePointModelField("energyPvpSwitchDefenderTime", "能量挑战赛 | 换对手卡最早使用时间", "2200").withDesc("每天到这个时间后才允许使用换对手卡。例如 2200 表示晚上 10 点，领先或平局时不用卡。")
                 .also { energyPvpSwitchDefenderTime = it })
         modelFields.addField(
             BooleanModelField("energyPvpQuiz", "能量挑战赛 | 每日竞猜", false)
-                .withDesc("自动答题，并按题目要求消耗能量浇公益林。")
+                .withDesc("自动答题，并按题目要求花费森林能量浇公益林。此项独立于挑战赛领奖和好友浇水开关。")
                 .also { energyPvpQuiz = it })
         modelFields.addField(
             ChoiceModelField(
@@ -582,7 +581,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "6秒拼手速 | 开启",
                 0, // 默认值为 0 (关闭)
                 whackMoleModeNames
-            ).asSwitch().withDesc("开启后按服务端返回的地鼠列表执行一次 6 秒拼手速。").also { whackMoleMode = it }
+            ).asSwitch().withDesc("使用可用的游戏机会参加一次“6 秒拼手速”。想自己玩时请关闭。").also { whackMoleMode = it }
         )
         modelFields.addField(
             TimePointModelField(
@@ -590,28 +589,28 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "6秒拼手速 | 执行时间",
                 "-1",
                 allowDisable = true
-            ).withDesc("限制 6 秒拼手速开始执行的时间；填 -1 关闭时间触发限制。").also { whackMoleTime = it }
+            ).withDesc("当天到这个时间才尝试玩拼手速。填 -1 只取消时间限制，要停玩请关闭上方开关。").also { whackMoleTime = it }
         )
         modelFields.addField(
             BooleanModelField(
                 "energyRain",
                 "能量雨 | 开启",
                 false
-            ).withDesc("开启后自动进入能量雨并收集当天可用机会。").also { energyRain = it })
+            ).withDesc("使用当天的能量雨机会收集能量。正常运行时还会尝试做任务获取机会；只收能量时段不做游戏补机会。").also { energyRain = it })
         modelFields.addField(
             TimePointModelField(
                 "energyRainTime",
                 "能量雨 | 执行时间",
                 "-1",
                 allowDisable = true
-            ).withDesc("限制能量雨开始时间；填 -1 关闭时间触发限制。").also { energyRainTime = it })
+            ).withDesc("当天到这个时间才开始玩能量雨。填 -1 取消时间限制，不会关闭能量雨。").also { energyRainTime = it })
         modelFields.addField(
             ChoiceModelField(
                 "CollectSelfEnergyType",
                 "收集能量 | 自家能量策略",
                 CollectSelfType.ALL,
                 CollectSelfType.nickNames
-            ).withDesc("选择自家单个能量球的收取策略。需开启“收集能量 | 开启”。").also { collectSelfEnergyType = it }
+            ).withDesc("只筛选自己森林里的绿色能量球，可全部收取，或按每颗球的克数选择。").also { collectSelfEnergyType = it }
         )
         modelFields.addField(
             IntegerModelField(
@@ -620,7 +619,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 0,
                 0,
                 10000
-            ).withDesc("自家能量策略选择阈值模式时使用；达到该克数才收取。").also { collectSelfEnergyThreshold = it }
+            ).withDesc("例如填 10，选择“大于阈值”时收取 10 克及以上的球，选择“小于阈值”时只收不足 10 克的球。").also { collectSelfEnergyThreshold = it }
         )
         modelFields.addField(
             IntegerModelField(
@@ -629,7 +628,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 1,
                 1,
                 100000
-            ).withDesc("当 N 倍卡产生的可领取额外能量达到该克数时才自动领取，避免零碎收益。").also { robMultiplierCollectLimit = it }
+            ).withDesc("N 倍卡产生的额外能量累计到多少克再领。数值越大，等待领取的时间可能越长。").also { robMultiplierCollectLimit = it }
         )
 
         modelFields.addField(
@@ -639,20 +638,20 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 0,
                 0,
                 100000
-            ).withDesc("好友挂炸弹卡时，单个能量球达到该值才尝试收取；0 表示不额外放宽。").also { collectBombEnergyLimit = it }
+            ).withDesc("填 0 时遇到炸弹卡不强行收取。填正数后，只要有一颗可收的球达到该克数，就会尝试收取，可能触发炸弹。").also { collectBombEnergyLimit = it }
         )
         modelFields.addField(
             FriendSelectionModelField(
                 "dontCollectList",
                 "收集能量 | 不收好友列表"
-            ).withDesc("这些好友不参与自动收取能量。").also {
+            ).withDesc("不收取这些好友的能量。是否为好友浇水、赠送道具由各自的设置决定。").also {
                 dontCollectList = it
             })
         modelFields.addField(
             FriendSelectionModelField(
                 "giveEnergyRainList",
                 "能量雨 | 赠送好友"
-            ).withDesc("把当天可赠送的能量雨机会优先赠送给这些好友。").also {
+            ).withDesc("只把可赠送的能量雨机会送给选中的好友。留空不赠送。").also {
                 giveEnergyRainList = it
             })
         modelFields.addField(
@@ -660,26 +659,26 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "energyRainChance",
                 "能量雨 | 使用机会道具",
                 false
-            ).withDesc("开启后自动使用能量雨机会道具，机会当天有效且不跨天累计。").also { energyRainChance = it })
+            ).withDesc("使用背包中的机会道具增加当天的能量雨次数。增加的机会当天有效，不能留到明天。").also { energyRainChance = it })
         modelFields.addField(
             BooleanModelField(
                 "collectWateringBubble",
                 "浇水金球 | 收取",
                 false
-            ).withDesc("自动领取浇水金球、复活金球和保护回赠能量。").also { collectWateringBubble = it })
+            ).withDesc("收取浇水金球、复活金球和保护回赠能量。无需开启给好友浇水。").also { collectWateringBubble = it })
         modelFields.addField(
             ChoiceModelField(
                 "doubleCard",
                 "双击卡 | 消耗类型",
                 ApplyPropType.CLOSE,
                 ApplyPropType.nickNames
-            ).withDesc("配置双击卡的自动使用策略。").also { doubleCard = it })
+            ).withDesc("选择是否自动使用双击卡。“所有道具”也会用普通卡；“限时道具”会跳过距到期超过两天的限时卡。").also { doubleCard = it })
         modelFields.addField(
             IntegerModelField(
                 "doubleCountLimit",
                 "双击卡 | 使用次数",
                 6
-            ).withDesc("每天最多使用双击卡的次数。").also { doubleCountLimit = it })
+            ).withDesc("每天最多自动用几张双击卡。填 0 不用卡。").also { doubleCountLimit = it })
         modelFields.addField(
             TimeTriggerModelField(
                 "doubleCardTime",
@@ -691,13 +690,13 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                     allowBlockedWindows = false,
                     tag = TAG
                 )
-            ).withDesc("仅在这些时间点或允许时间段内尝试使用双击卡；支持 HHmm、HHmm-HHmm，填 -1 关闭。").also {
+            ).withDesc("设置普通双击卡的使用时间，例如 0700 或 0700-0800。填 -1 停用普通卡，限时卡仍可能使用。").also {
                 doubleCardTime = it
             })
         modelFields.addField(
             BooleanModelField(
                 "DoubleCardConstant", "双击卡 | 自动兑换限时卡", false
-            ).withDesc("背包没有双击卡时，允许按“活力值 | 兑换列表”中已勾选且名称命中的项自动补货。需同时开启“活力值 | 开启兑换”。").also {
+            ).withDesc("缺双击卡时可花活力值补货。还需开启活力值兑换并勾选对应双击卡。").also {
                 doubleCardConstant = it
             })
         modelFields.addField(
@@ -706,7 +705,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "时光加速器 | 消耗类型",
                 ApplyPropType.CLOSE,
                 ApplyPropType.nickNames
-            ).withDesc("配置时光加速器的自动使用策略。").also { bubbleBoostCard = it })
+            ).withDesc("选择使用全部或仅限时的加速器。用卡后会立即尝试收取提前成熟的自家能量。").also { bubbleBoostCard = it })
         modelFields.addField(
             TimeTriggerModelField(
                 "bubbleBoostTime",
@@ -718,7 +717,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                     allowBlockedWindows = true,
                     tag = TAG
                 )
-            ).withDesc("按这些时间点尝试使用加速卡，并可用 !HHmm-HHmm 配置禁止窗口；未到时间会挂定时任务。").also {
+            ).withDesc("填写用卡时间，例如 0700；用 !0700-0800 排除早上 7 点到 8 点。未到时间时会安排稍后执行。").also {
                 bubbleBoostTime = it
             })
         modelFields.addField(
@@ -727,13 +726,13 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "能量保护罩 | 消耗类型",
                 ApplyPropType.CLOSE,
                 ApplyPropType.nickNames
-            ).withDesc("配置能量保护罩的自动使用策略。").also { shieldCard = it })
+            ).withDesc("选择自动使用全部或仅限时的保护罩。保护罩和炸弹卡不能同时自动使用，请只开启一种。").also { shieldCard = it })
         modelFields.addField(
             BooleanModelField(
                 "shieldCardConstant",
                 "能量保护罩 | 自动兑换限时卡",
                 false
-            ).withDesc("背包没有保护罩时，允许按“活力值 | 兑换列表”中已勾选且名称命中的项自动补货。需同时开启“活力值 | 开启兑换”。").also {
+            ).withDesc("缺保护罩且到了续用时间时，可花活力值补货。还需开启活力值兑换并勾选对应保护罩。").also {
                 shieldCardConstant = it
             })
         modelFields.addField(
@@ -743,7 +742,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 DEFAULT_SHIELD_RENEW_THRESHOLD_HOURS,
                 1,
                 168
-            ).withDesc("保护罩剩余不足7天时可延期；低于此小时数时正常续用，库存会在正常续用前过期时提前使用临期卡。").also {
+            ).withDesc("保护罩剩余不足 7 天且低于所填小时数时续用。若库存会在续用前过期，可能提前使用临期卡。").also {
                 shieldRenewThresholdHours = it
             })
 
@@ -751,21 +750,21 @@ class AntForest : ModelTask(), EnergyCollectCallback {
             ChoiceModelField(
                 "energyBombCardType", "能量炸弹卡 | 消耗类型", ApplyPropType.CLOSE,
                 ApplyPropType.nickNames, "若开启了保护罩，则不会使用炸弹卡"
-            ).withDesc("配置能量炸弹卡的自动使用策略；开启保护罩时不会使用炸弹卡。").also { energyBombCardType = it })
+            ).withDesc("可使用全部或仅限时的炸弹卡。若同时开启保护罩，两种卡都不会自动使用。").also { energyBombCardType = it })
         modelFields.addField(
             ChoiceModelField(
                 "robExpandCard",
                 "收好友N倍卡 | 消耗类型",
                 ApplyPropType.CLOSE,
                 ApplyPropType.nickNames
-            ).withDesc("按使用目标和降倍限制选择收好友N倍卡；仅限时模式不使用或补兑非限时卡。").also { robMultiplierCard = it })
+            ).withDesc("选择是否使用收好友 N 倍卡。“限时道具”只用限时卡，不会使用或补兑普通卡。").also { robMultiplierCard = it })
         modelFields.addField(
             ChoiceModelField(
                 "robExpandCardGoal",
                 "收好友N倍卡 | 使用目标",
                 0,
                 arrayOf("倍率优先", "时长优先")
-            ).withDesc("倍率优先：先选择更高的生效倍率，同倍率下选择更长时长。时长优先：先选择更长的生效时长，时长相同时选择更高倍率。两者都遵守使用时间、提前用卡天数和降倍限制；效果相同时优先减少临期损失，再减少用卡数量。").withPortScope(ConfigPortScope.GENERIC).also { robMultiplierCardGoal = it }
+            ).withDesc("倍率优先时，同倍率选更长时间；时长优先时，同时长选更高倍率。效果相同时先减少过期损失，再尽量少用卡。仍受时间和降倍设置限制。").withPortScope(ConfigPortScope.GENERIC).also { robMultiplierCardGoal = it }
         )
         modelFields.addField(
             ChoiceModelField(
@@ -774,9 +773,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 0,
                 arrayOf("不允许降倍", "允许本轮中途降倍", "允许跨日低倍率")
             ).withDesc(
-                "不允许降倍：每一步都不能低于上一步的倍率。\n\n" +
-                    "允许本轮中途降倍：只有库存和今日剩余次数能安排恢复时，才允许先降倍；规划结束时不得低于本轮开始的倍率。恢复仍需服务端确认，失败即停止，可能暂留低倍率。\n\n" +
-                    "允许跨日低倍率：允许本轮以较低倍率结束，后续按最新库存重新选择。"
+                "不允许降倍：每次用卡都不能降低当前倍率。\n\n允许本轮中途降倍：库存和今日次数足以恢复时，才允许暂时降倍。若后续用卡失败，倍率可能暂时低于原值。\n\n允许跨日低倍率：本轮结束时可以低于原倍率，之后再按库存选卡。"
             ).withPortScope(ConfigPortScope.GENERIC).also { robMultiplierCardDowngrade = it }
         )
         // 收好友N倍卡时间
@@ -791,7 +788,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                     allowBlockedWindows = false,
                     tag = TAG
                 )
-            ).withDesc("仅在这些时间点或允许时间段内使用非限时收好友N倍卡。同一时间点可完成一批规划用卡；时间段结束即停止。支持 HHmm、HHmm-HHmm，填 -1 关闭非限时卡使用。").also {
+            ).withDesc("设置普通 N 倍卡的使用时间，例如 0700 或 0700-0800。同一时间点可能连用多张，时段结束后停止。填 -1 停用普通卡。").also {
                 robMultiplierCardTime = it
             }
         )
@@ -802,7 +799,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 0,
                 0,
                 365
-            ).withDesc("当前生效时间小于等于该天数时，才允许提前使用非临期卡；0 表示等当前效果结束。每张确认后重新判断，时长充足就保留库存。当前无生效卡、处理临期卡及本轮降倍后的必要恢复不受此天数限制，仍须满足使用时间和降倍限制。").also {
+            ).withDesc("当前效果剩余不超过这些天时，才提前用下一张普通卡。填 0 等效果结束。临期卡和本轮降倍后恢复倍率不受此限制，仍要符合时间及降倍设置。").also {
                 robMultiplierCardReplaceRemainDays = it
             }
         )
@@ -813,7 +810,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 0,
                 0,
                 365
-            ).withDesc("背包中的卡距离过期不超过该天数时，可在当前生效时长充足时参与选卡，但不能绕过使用目标和降倍限制。只判断同款仅剩一张且到期时间明确的卡；0 关闭临期处理。这里判断背包过期时间，不是用卡后的生效时长。").also {
+            ).withDesc("看的是背包里卡片的到期日，不是使用后的有效期。同款仅剩一张且到期日明确时，剩余天数不超过此值可提前选用，仍遵守使用目标和降倍限制。填 0 关闭。").also {
                 robMultiplierCardForceReplaceExpireDays = it
             }
         )
@@ -823,13 +820,13 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "隐身卡 | 消耗类型",
                 ApplyPropType.CLOSE,
                 ApplyPropType.nickNames
-            ).withDesc("配置隐身卡的自动使用策略。").also { stealthCard = it })
+            ).withDesc("隐身效果结束后自动使用隐身卡。可用全部库存，也可只用限时卡。").also { stealthCard = it })
         modelFields.addField(
             BooleanModelField(
                 "stealthCardConstant",
                 "隐身卡 | 自动兑换限时卡",
                 false
-            ).withDesc("背包没有隐身卡时，允许按“活力值 | 兑换列表”中已勾选且名称命中的项自动补货。需同时开启“活力值 | 开启兑换”。").also {
+            ).withDesc("缺隐身卡时可花活力值补货。还需开启活力值兑换并勾选对应隐身卡。").also {
                 stealthCardConstant = it
             })
         modelFields.addField(
@@ -837,7 +834,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "wateringEnabled",
                 "浇水 | 开启",
                 false
-            ).withDesc("开启后统一控制普通浇水、随机浇水任务和回浇；关闭后不影响浇水金球、保护回赠和复活金球收取及任务领奖。").also {
+            ).withDesc("允许给好友浇水、做随机浇水任务和回浇，都会消耗森林能量。关闭后仍可收金球、保护回赠和任务奖励。").also {
                 wateringEnabled = it
             })
         modelFields.addField(
@@ -845,7 +842,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "waterFriendEnergyFirst",
                 "浇水 | 每轮收能量前先执行",
                 false
-            ).withDesc("正常流程中先给好友浇水，再收取能量；“只收能量”时段不受影响。").also {
+            ).withDesc("正常运行时，先把能量用于好友浇水，再收取能量。只收能量时段不受影响。").also {
                 waterFriendEnergyFirst = it
             })
         modelFields.addField(
@@ -853,70 +850,70 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "returnWater10",
                 "回浇 | 10g触发阈值(0关闭)",
                 0
-            ).withDesc("对同一好友当日收能量达到该值后，才自动回浇 10 克；0 为关闭。").also { returnWater10 = it })
+            ).withDesc("本次从好友处收取的能量达到所填克数时，回浇 10 克。填 0 关闭此档，同时满足多档时只浇最高档。").also { returnWater10 = it })
         modelFields.addField(
             IntegerModelField(
                 "returnWater18",
                 "回浇 | 18g触发阈值(0关闭)",
                 0
-            ).withDesc("对同一好友当日收能量达到该值后，才自动回浇 18 克；0 为关闭。").also { returnWater18 = it })
+            ).withDesc("本次从好友处收取的能量达到所填克数时，回浇 18 克。填 0 关闭此档，同时满足 33 克档时优先浇 33 克。").also { returnWater18 = it })
         modelFields.addField(
             IntegerModelField(
                 "returnWater33",
                 "回浇 | 33g触发阈值(0关闭)",
                 0
-            ).withDesc("对同一好友当日收能量达到该值后，才自动回浇 33 克；0 为关闭。").also { returnWater33 = it })
+            ).withDesc("本次从好友处收取的能量达到所填克数时，优先回浇 33 克。填 0 关闭此档。").also { returnWater33 = it })
         modelFields.addField(
             FriendSelectionCountModelField(
                 "waterFriendList",
                 "浇水 | 好友与次数"
-            ).withDesc("配置需要浇水的好友及每日浇水次数。").also { waterFriendList = it })
+            ).withDesc("选择要浇水的好友，并给每人填写每天浇几次。这里填的是次数，不是克数。").also { waterFriendList = it })
         modelFields.addField(
             IntegerModelField(
                 "waterFriendCount",
                 "浇水 | 单次克数(10/18/33/66)",
                 66
-            ).withDesc("每次给好友浇水的克数。").also { waterFriendCount = it })
+            ).withDesc("未给好友单独设定克数时，每次浇这么多。请在 10、18、33、66 克中选择。").also { waterFriendCount = it })
         modelFields.addField(
             FriendSelectionGramModelField(
                 "waterFriendGramList",
                 "浇水 | 好友与克数"
-            ).withDesc("为指定好友设置单独的浇水克数；未设置或数值非正的好友仍使用“浇水 | 单次克数”。").also { waterFriendGramList = it })
+            ).withDesc("为浇水名单中的好友单独设定每次浇多少克。未设置或填 0 时用上方的统一克数。").also { waterFriendGramList = it })
         modelFields.addField(
             BooleanModelField(
                 "notifyFriend",
                 "浇水 | 通知好友",
                 false
-            ).withDesc("给好友浇水时同时发送通知消息。").also { notifyFriend = it })
+            ).withDesc("给好友浇水或回浇时一并通知对方。关闭后仍会按设置浇水。").also { notifyFriend = it })
         modelFields.addField(
             BooleanModelField(
                 "giveProp",
                 "森林道具 | 赠送",
                 false
-            ).withDesc("自动把可赠送的森林道具送给好友。").also { giveProp = it })
+            ).withDesc("将背包里可赠送的道具送给指定好友，可能连续送出多件。想保留道具时请关闭。").also { giveProp = it })
         modelFields.addField(
             FriendSelectionModelField(
                 "whoYouWantToGiveTo",
                 "森林道具 | 赠送好友"
-            ).withDesc("选择允许接收森林道具的好友。需开启“森林道具 | 赠送”。").also { whoYouWantToGiveTo = it })
+            ).withDesc("仅向所选好友赠送森林道具。需开启“赠送”，留空不送。").also { whoYouWantToGiveTo = it })
         modelFields.addField(
             BooleanModelField(
                 "collectProp",
                 "森林道具 | 领取",
                 false
-            ).withDesc("自动领取森林背包或活动发放的道具。").also { collectProp = it })
+            ).withDesc("领取森林活动或背包中的待领道具。是否用卡、送给好友由其他选项决定。").also { collectProp = it })
         modelFields.addField(
             ChoiceModelField(
                 "helpFriendCollectType",
                 "复活能量 | 方式",
                 HelpFriendCollectType.NONE,
                 HelpFriendCollectType.nickNames
-            ).withDesc("控制是否帮好友复活过期能量以及名单的解释方式。").also { helpFriendCollectType = it })
+            ).withDesc("选择不帮忙、只帮名单内好友，或帮名单外的好友复活过期能量。").also { helpFriendCollectType = it })
         modelFields.addField(
             FriendSelectionModelField(
                 "helpFriendCollectList",
                 "复活能量 | 好友列表"
-            ).withDesc("配置复活能量选项对应好友名单。").also {
+            ).withDesc("按复活方式选择要帮助或跳过的好友。选择“选中不复活”时，留空将不排除任何好友。").also {
                 helpFriendCollectList = it
             })
         modelFields.addField(
@@ -926,62 +923,62 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 0,
                 0,
                 100000
-            ).withDesc("仅当好友可复活能量大于等于该值时才帮其复活。").also { helpFriendCollectListLimit = it }
+            ).withDesc("好友可复活的能量达到多少克才帮忙。填 0 不设最低克数，仍按复活方式和名单筛选。").also { helpFriendCollectListLimit = it }
         )
         modelFields.addField(BooleanModelField("vitalityExchange", "活力值 | 开启兑换", false).withDesc(
-            "自动用活力值兑换已配置的道具或皮肤。"
+            "花森林活力值兑换列表中的道具或皮肤。开启自动补货后，也可能在用卡时兑换。"
         ).also { vitalityExchange = it })
         modelFields.addField(
             SelectAndCountModelField(
                 "vitalityExchangeList", "活力值 | 兑换列表", LinkedHashMap<String?, Int?>(),
                 this::refreshVitalityExchangeOptionsForSettings,
                 "记得填兑换次数"
-            ).withDesc("配置活力值商店兑换项及每日兑换次数。").also { vitalityExchangeList = it })
+            ).withDesc("勾选愿意花活力值兑换的商品，并填写每项每天最多兑换几次。").also { vitalityExchangeList = it })
         modelFields.addField(
             SelectAndCountModelField(
                 "vitalityExchangeStockLimits", "活力值 | 道具库存额度", LinkedHashMap<String?, Int?>(),
                 this::refreshVitalityExchangeOptionsForSettings,
                 "填写道具库存数量"
-            ).withDesc("未配置或-1不限制库存，0不兑换该项，正数表示达到该库存后停止兑换。每日兑换次数仍按兑换列表执行。").also {
+            ).withDesc("为各道具设置最多保留多少库存。达到数量就停止兑换；填 0 不兑换，留空或填 -1 不限库存，仍受每日次数限制。").also {
                 vitalityExchangeStockLimits = it
             })
         modelFields.addField(BooleanModelField("continuousCarbonOffset", "连续减碳 | 自动参与证书", false).withDesc(
-            "按项目要求消耗能量参与连续减碳证书活动。"
+            "按项目要求花费森林能量参加连续减碳证书活动。想保留能量时请关闭。"
         ).also { continuousCarbonOffset = it })
         modelFields.addField(BooleanModelField("receiveForestTaskAward", "森林任务 | 开启", false).withDesc(
-            "执行并领取森林每日任务奖励。"
+            "完成森林每日任务并领取奖励。涉及好友浇水的操作仍需开启浇水。"
         ).also { receiveForestTaskAward = it })
 
         modelFields.addField(BooleanModelField("forestChouChouLe", "森林寻宝 | 开启", false).withDesc(
-            "执行森林寻宝活动任务，领取抽奖机会和可领取奖励。"
+            "参加森林寻宝，做活动任务并领取抽奖机会和奖励。公益林浇水需另行开启。"
         ).also { forestChouChouLe = it })
         modelFields.addField(BooleanModelField("forestCharityWater", "森林寻宝 | 公益林浇水15g", false)
-            .withDesc("同时开启浇水总开关后执行，每次仅消耗15g能量。").also { forestCharityWater = it })
-        modelFields.addField(BooleanModelField("forestDailyDress", "每日随机更换森林装扮", false)
+            .withDesc("需同时开启森林寻宝和浇水。做寻宝浇水任务时，每次消耗 15 克森林能量。").also { forestCharityWater = it })
+        modelFields.addField(BooleanModelField("forestDailyDress", "每日随机更换森林装扮", false).withDesc("每天随机更换森林装扮。想保留现在的搭配时请关闭。")
             .also { forestDailyDress = it })
-        modelFields.addField(BooleanModelField("forestRead", "无纸阅读", false)
+        modelFields.addField(BooleanModelField("forestRead", "无纸阅读", false).withDesc("自动阅读免费书籍并记录章节进度，能量由活动每天 22 点结算。")
             .also { forestRead = it })
 
         modelFields.addField(BooleanModelField("collectGiftBox", "种树礼盒 | 领取", false).withDesc(
-            "自动领取自己和好友种树后的礼盒奖励。"
+            "领取自己和好友种树后出现的礼盒奖励。"
         ).also { collectGiftBox = it })
 
         modelFields.addField(BooleanModelField("medicalHealth", "健康医疗 | 开启", false).withDesc(
-            "按已选项目领取健康医疗相关的森林能量奖励。"
+            "按下方勾选的医疗健康项目领取森林能量。"
         ).also { medicalHealth = it })
         modelFields.addField(
             SelectModelField(
                 "medicalHealthOption", "健康医疗 | 项目", LinkedHashSet<String?>(), listHealthcareOptions(),
-                "医疗健康需要先完成一次医疗打卡"
+                "选择绿色医疗、电子小票等能量来源。绿色医疗需先手动完成一次医疗打卡。"
             ).also { medicalHealthOption = it })
 
         modelFields.addField(BooleanModelField("forestMarket", "森林集市", false).withDesc(
-            "领取集市逛街能量并完成绿色知识打卡。"
+            "领取集市逛街能量，并完成绿色知识打卡。"
         ).also { forestMarket = it })
-        modelFields.addField(BooleanModelField("greenRent", "绿色租赁 | 浏览能量", false)
+        modelFields.addField(BooleanModelField("greenRent", "绿色租赁 | 浏览能量", false).withDesc("有浏览奖励时参加绿色租赁浏览活动，获取森林能量。")
             .also { greenRent = it })
         modelFields.addField(BooleanModelField("ecoLife", "绿色行动 | 开启", false).withDesc(
-            "执行绿色行动任务。"
+            "完成下方选中的绿色行动打卡。尚未开通时，可自行开通或另行允许自动开通。"
         ).also { ecoLife = it })
         modelFields.addField(
             TimePointModelField(
@@ -989,39 +986,39 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 "绿色行动 | 执行时间",
                 "-1",
                 allowDisable = true
-            ).withDesc("限制绿色行动开始时间；填 -1 关闭时间触发限制。").also { ecoLifeTime = it }
+            ).withDesc("每天到这个时间才做绿色行动。填 -1 取消时间限制，不会关闭打卡。").also { ecoLifeTime = it }
         )
         modelFields.addField(BooleanModelField("ecoLifeOpen", "绿色行动 | 自动开通", false).withDesc(
-            "绿色行动未开通时自动尝试开通后再执行任务。"
+            "如果还没有开通绿色行动，允许代你开通并继续打卡。想自行决定是否参加时请关闭。"
         ).also { ecoLifeOpen = it })
         modelFields.addField(
             SelectModelField(
-                "ecoLifeOption", "绿色行动 | 选项", LinkedHashSet<String?>(), listEcoLifeOptions(), "光盘行动需要先完成一次光盘打卡"
+                "ecoLifeOption", "绿色行动 | 选项", LinkedHashSet<String?>(), listEcoLifeOptions(), "选择绿色打卡或光盘行动。光盘行动需先手动打卡一次，后续会使用已有照片打卡。"
             ).also { ecoLifeOption = it })
 
         modelFields.addField(StringModelField.IntervalStringModelField("queryInterval", "查询间隔(毫秒或毫秒范围)", "1000-2000", 10, 10000).withDesc(
-            "控制查询主页、排行榜等请求间隔，可填固定值或范围。"
+            "查看森林主页、排行榜等信息时的等待时间。填 1000 表示 1 秒，填 1000-2000 表示在 1～2 秒之间变化。"
         ).also { queryInterval = it })
         modelFields.addField(StringModelField.IntervalStringModelField("collectInterval", "收取间隔(毫秒或毫秒范围)", "1000-1500", 50, 10000).withDesc(
-            "控制实际收取能量请求的间隔，可填固定值或范围。"
+            "两次收取能量之间等待多久。可填固定毫秒数或范围，例如 1000-1500 表示 1～1.5 秒。"
         ).also { collectInterval = it })
         modelFields.addField(StringModelField.IntervalStringModelField("doubleCollectInterval", "双击间隔(毫秒或毫秒范围)", "800-2400", 10, 5000).withDesc(
-            "控制双击补收时两次收取之间的间隔，可填固定值或范围。"
+            "双击卡生效时，两次收取之间等待多久。可填固定毫秒数或范围，例如 800-2400。"
         ).also { doubleCollectInterval = it })
         modelFields.addField(IntegerModelField("friendProcessConcurrency", "好友处理并发数", FRIEND_PROCESS_CONCURRENCY, 1, 20).withDesc(
-            "控制好友森林并发处理数量，范围 1-20。"
+            "设为 1 时逐个查看好友。可设 1～20，同时处理的好友越多，短时间内发出的请求越多。"
         ).also { friendProcessConcurrency = it })
         modelFields.addField(BooleanModelField("balanceNetworkDelay", "平衡网络延迟", false).withDesc(
-            "根据实际网络耗时动态平衡收取节奏，减少过快触发风控。"
+            "根据实际网络耗时调整收取节奏。关闭后按设置的间隔安排收取。"
         ).also { balanceNetworkDelay = it })
         modelFields.addField(IntegerModelField("tryCount", "尝试收取(次数)", 1, 0, 5).withDesc(
-            "单次收取失败后的最大重试次数。"
+            "每次收取最多尝试几次，包含首次。填 0 或 1 时失败后不再尝试。"
         ).also { tryCount = it })
         modelFields.addField(IntegerModelField("retryInterval", "重试间隔(毫秒)", 1200, 0, 10000).withDesc(
-            "单次收取失败后再次尝试的等待时间。"
+            "收取失败且还有尝试次数时，等待多少毫秒再试。1000 毫秒等于 1 秒。"
         ).also { retryInterval = it })
         modelFields.addField(BooleanModelField("showBagList", "显示背包内容", false).withDesc(
-            "任务开始时输出当前森林背包道具清单。"
+            "每次森林任务开始时，在日志里列出背包中的道具。关闭不影响道具使用。"
         ).also { showBagList = it })
         return modelFields
     }
@@ -1120,8 +1117,6 @@ class AntForest : ModelTask(), EnergyCollectCallback {
     }
 
     override suspend fun runSuspend() {
-        val friendRun = TaskExecutionReport.current()?.let { it to AtomicBoolean(false) }
-        friendOperationRun.set(friendRun)
         val runStartTime = System.currentTimeMillis()
         Log.forest("🌲🌲🌲 森林主任务开始执行 🌲🌲🌲")
         try {
@@ -1172,7 +1167,6 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         } catch (t: Throwable) {
             Log.printStackTrace(TAG, "执行蚂蚁森林任务时发生错误: ", t)
         } finally {
-            friendOperationRun.compareAndSet(friendRun, null)
             // 计算总耗时
             val totalTime = System.currentTimeMillis() - runStartTime
             val timeInSeconds = totalTime / 1000
@@ -1344,6 +1338,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
      */
     private fun collectWateringBubbles(wateringBubbles: JSONArray) {
         for (i in 0..<wateringBubbles.length()) {
+            if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break
             try {
                 val wateringBubble = wateringBubbles.getJSONObject(i)
                 when (val bizType = wateringBubble.getString("bizType")) {
@@ -1527,6 +1522,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                     Log.forest("发现[$propName]有 $remainEnergy g能量待收取，尝试收取...")
 
                     // 调用 AntForestRpcCall 中的静态方法
+                    if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break
                     val response = AntForestRpcCall.collectBombCardEnergy(propId)
 
                     val responseObj = JSONObject(response)
@@ -1576,7 +1572,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
             val friendGramMap = waterFriendGramList?.resolvedCountMap() ?: emptyMap()
 
             for (friendEntry in friendMap.entries.shuffled()) {
-                if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) break
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break
                 // 避免切号后仍继续为旧账号执行浇水与标记
                 if (taskUid != UserMap.currentUid) {
                     Log.forest("waterFriends: 检测到切号，终止浇水流程")
@@ -2392,7 +2388,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         source: String? = null,
         fallbackFromAct: String? = null
     ): JSONObject? {
-        if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) return null
+        if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return null
         val safeUserId = FriendGuard.normalizeUserId(userId) ?: return null
         val actualFromAct = fromAct ?: "TAKE_LOOK_FRIEND"
         val allowPkRelation = actualFromAct == "PKContest" || fallbackFromAct == "PKContest"
@@ -2429,7 +2425,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
             val resultCode = friendHomeObj.optString("resultCode")
             val resultDesc = friendHomeObj.optString("resultDesc")
             if (resultDesc.contains("暂时无法使用蚂蚁森林")) {
-                friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.set(true)
+                TaskExecutionReport.current()?.forestWritesRestricted?.set(true)
                 TaskExecutionReport.current()?.recordException()
                 Log.error(TAG, "查询好友主页受限，停止当前好友/PK/浇水链路: $friendHomeObj")
                 return friendHomeObj
@@ -2545,7 +2541,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
             }
             val serverTime = userHomeObj.optLong("now", System.currentTimeMillis())
             val isSelf = userId == UserMap.currentUid
-            if (!isSelf && (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true)) return userHomeObj
+            if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return userHomeObj
 
             // 2. 自己的能量不受缓存限制，好友的能量检查缓存避免重复处理
             if (!isSelf && !userId.isNullOrEmpty() && processedUsersCache.contains(userId)) {
@@ -2930,7 +2926,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         preCondition: JsonPredicate<JSONObject?>?
     ) = withContext(Dispatchers.Default) {
         try {
-            if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) return@withContext
+            if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return@withContext
             Log.forest("开始处理$rankingName...")
             val tc = TimeCounter(TAG)
             var rankingObject: JSONObject? = null
@@ -3002,7 +2998,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
             val batches = candidateIds.shuffled().chunked(20)
             Log.forest("🌟 处理所有好友：${rankingName}共${candidateIds.size}位好友，共${batches.size}批")
             for ((index, batch) in batches.withIndex()) {
-                if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) break
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break
                 if (!isActive) {
                     Log.forest("协程被取消，停止处理${rankingName}批次")
                     return@withContext
@@ -3074,7 +3070,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
      * 逻辑：服务器自动轮询，返回空 friendId 代表无更多目标
      */
     internal fun collectEnergyByTakeLook(source: String? = null): JSONObject? {
-        if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) return null
+        if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return null
         if (!isCollectEnergyEnabled()) {
             Log.forest("收集能量开关关闭，跳过找能量接口")
             return null
@@ -3108,7 +3104,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         Log.forest("开始找能量 (服务器自动轮询)")
 
         fun requestTakeLookEndIfNeeded(): JSONObject? {
-            if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) return null
+            if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return null
             if (takeLookEndRequested) {
                 return takeLookEndPayload
             }
@@ -3144,7 +3140,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 if (combineBizResult.isNotBlank()) {
                     val combineBizObj = JSONObject(combineBizResult)
                     if (combineBizObj.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
-                        friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.set(true)
+                        TaskExecutionReport.current()?.forestWritesRestricted?.set(true)
                         TaskExecutionReport.current()?.recordException()
                         Log.error(TAG, "找能量预曝光受限，停止当前好友/PK/浇水链路: $combineBizObj")
                         return null
@@ -3160,7 +3156,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
             }
 
             loop@ for (attempt in 1..maxAttempts) {
-                if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) break@loop
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break@loop
                 // A. 调用接口
                 val takeLookStartedThisRound = firstTakeLook
                 val takeLookResult = try {
@@ -3181,7 +3177,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 }
 
                 if (takeLookResult.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
-                    friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.set(true)
+                    TaskExecutionReport.current()?.forestWritesRestricted?.set(true)
                     TaskExecutionReport.current()?.recordException()
                     Log.error(TAG, "找能量受限，停止当前好友/PK/浇水链路: $takeLookResult")
                     break@loop
@@ -3300,7 +3296,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         } catch (e: Exception) {
             Log.printStackTrace(TAG, "找能量流程异常", e)
         } finally {
-            if (!(friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true)) {
+            if (TaskExecutionReport.current()?.forestWritesRestricted?.get() != true) {
                 if (takeLookSessionStarted && !takeLookEndRequested) {
                     takeLookEndPayload = requestTakeLookEndIfNeeded()
                 }
@@ -3496,7 +3492,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
      */
     @Throws(Exception::class)
     private fun processEnergyInternal(obj: JSONObject, flag: String?) {
-        if (errorWait || friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) return
+        if (errorWait || TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
         val userId = FriendGuard.normalizeUserId(obj.optString("userId"))
         val isPk = "pk" == flag
         val sceneName = if (isPk) "PK好友收能量" else "好友收能量"
@@ -3576,6 +3572,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                             val giftBox = giftBoxList.getJSONObject(ii)
                             val giftBoxId = giftBox.getString("giftBoxId")
                             val title = giftBox.getString("title")
+                            if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break
                             if (!attemptedGiftBoxes.add("$safeUserId:$giftBoxId")) continue
                             val giftBoxResult = JSONObject(
                                 if (safeUserId == UserMap.currentUid) {
@@ -3636,6 +3633,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                         val fullEnergy = wateringBubble.optInt("fullEnergy", 0)
                         val limit = helpFriendCollectListLimit?.value ?: 0
                         if (fullEnergy < limit) continue
+                        if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break
                         val joProtect = JSONObject(AntForestRpcCall.protectBubble(safeUserId))
                         val protectResultCode = joProtect.optString("resultCode")
                         val protectResultDesc = joProtect.optString("resultDesc")
@@ -3713,7 +3711,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
     }
 
     private fun handleFriendExtraBenefits(userId: String?, userHomeObj: JSONObject?) {
-        if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) return
+        if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
         val safeUserId = userId ?: return
         val safeUserHomeObj = userHomeObj ?: return
         if (shouldCollectGiftBoxFromHome(safeUserHomeObj)) {
@@ -3732,7 +3730,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         val runnable = Runnable {
             try {
                 val userId = collectEnergyEntity.userId
-                if (userId != UserMap.currentUid && (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true)) return@Runnable
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return@Runnable
                 val collectAction = "collectEnergy#$userId"
                 if (userId != UserMap.currentUid && collectAction in stoppedFriendActions) return@Runnable
                 // 从 CollectEnergyEntity 中读取是否跳过道具检查的标记
@@ -3765,13 +3763,13 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                         Log.forest("💤 模块休眠时间【${BaseModel.modelSleepTime.value}】停止发送能量收取请求！")
                         return@execute null
                     }
-                    if (userId != UserMap.currentUid && (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true)) return@execute null
+                    if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return@execute null
                     val startedAt = System.currentTimeMillis()
                     lastCollectEnergyTime = startedAt
                     requestString(rpcEntity, 0, 0)
                     val response = JSONObject(rpcEntity.responseString.orEmpty().ifBlank { "{}" })
                     if (response.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
-                        friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.set(true)
+                        TaskExecutionReport.current()?.forestWritesRestricted?.set(true)
                         TaskExecutionReport.current()?.recordException()
                         Log.error(TAG, "收取能量受限，停止当前好友/PK/浇水链路: $response")
                     }
@@ -4104,6 +4102,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                                     Log.forest("$propName 缺少 propId/propType，跳过N倍卡能量领取")
                                     continue
                                 }
+                                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) break
                                 val collectRobExpandEnergyResponse =
                                     if (robMultiplierEnergySource.isNullOrBlank()) {
                                         AntForestRpcCall.collectRobExpandEnergy(propId, propType)
@@ -4185,7 +4184,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
 
             var waterCount = 1
             label@ while (waterCount <= count) {
-                if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) {
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) {
                     isContinue = false
                     break
                 }
@@ -4202,7 +4201,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 }
                 val waterLimitPayload = unwrapResData(JSONObject(waterLimitResponse))
                 if (waterLimitPayload.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
-                    friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.set(true)
+                    TaskExecutionReport.current()?.forestWritesRestricted?.set(true)
                     TaskExecutionReport.current()?.recordException()
                     Log.error(TAG, "查询好友浇水额度受限，停止当前好友/PK/浇水链路: $waterLimitPayload")
                     isContinue = false
@@ -4234,7 +4233,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                     break
                 }
 
-                if (friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.get() == true) {
+                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) {
                     isContinue = false
                     break
                 }
@@ -4254,7 +4253,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
 
                 val jo = JSONObject(rpcResponse)
                 if (jo.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
-                    friendOperationRun.get()?.takeIf { it.first === TaskExecutionReport.current() }?.second?.set(true)
+                    TaskExecutionReport.current()?.forestWritesRestricted?.set(true)
                     TaskExecutionReport.current()?.recordException()
                     Log.error(TAG, "好友浇水受限，停止当前好友/PK/浇水链路: $jo")
                     isContinue = false
@@ -5253,6 +5252,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         var firstFailure: TaskFlowActionResult? = null
         val partialFailureMessages = mutableListOf<String>()
         targetResult.targetUserIds.forEachIndexed { index, targetUserId ->
+            if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return@forEachIndexed
             val maskedName = UserMap.getMaskName(targetUserId)
             val response = AntForestRpcCall.transferEnergyForOneClickWatering(
                 targetUser = targetUserId,
@@ -5295,6 +5295,12 @@ class AntForest : ModelTask(), EnergyCollectCallback {
                 partialFailureMessages.add("$maskedName: $failureMessage")
                 Log.error(TAG, "森林任务🚿[${item.title}]推荐好友浇水失败[$maskedName] $failureMessage")
             }
+        }
+        if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) {
+            return TaskFlowActionResult.failure(
+                TaskRpcFailureType.BUSINESS_LIMIT, code = "FOREST_RESTRICTED_THIS_ROUND", message = "本轮森林浇水受限",
+                detail = forestTaskActionDetail(item, "transferEnergyForOneClickWatering"),
+            ).copy(submissionStarted = wateredCount > 0 || firstFailure != null)
         }
         if (wateredCount <= 0) {
             return firstFailure ?: TaskFlowActionResult.failure(
@@ -9223,7 +9229,7 @@ class AntForest : ModelTask(), EnergyCollectCallback {
         val TAG: String = AntForest::class.java.getSimpleName()
 
         // 访问好友主页过快容易触发风控；这里在并发和最小间隔上做保守兜底（仍可通过配置调大查询间隔）。
-        private const val FRIEND_PROCESS_CONCURRENCY = 8
+        private const val FRIEND_PROCESS_CONCURRENCY = 1
         private const val FRIEND_HOME_MIN_INTERVAL_MS = 1700
         private const val GIFT7TH_SIGN_SCENE_CODE = "ANTFOREST_GIFT7TH_SIGN_202506"
         private const val GIFT7TH_SIGN_SOURCE = "chInfo_ch_appcenter__chsub_9patch"
@@ -9341,6 +9347,8 @@ class AntForest : ModelTask(), EnergyCollectCallback {
             val targetBubbleId = task.bubbleId
             Log.forest("蹲点收取开始：用户[${userName}] userId[${userId}] targetBubbleId[$targetBubbleId] fromTag[${fromTag}]")
             if (userHomeObj.optString("resultDesc").contains("暂时无法使用蚂蚁森林")) {
+                TaskExecutionReport.current()?.forestWritesRestricted?.set(true)
+                TaskExecutionReport.current()?.recordException()
                 return CollectResult(
                     success = false, userName = userName, message = userHomeObj.optString("resultDesc"),
                     waitingOutcome = WaitingCollectOutcome.HARD_FAIL,

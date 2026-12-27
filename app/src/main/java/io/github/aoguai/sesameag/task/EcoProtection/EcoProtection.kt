@@ -13,6 +13,7 @@ import io.github.aoguai.sesameag.model.modelFieldExt.SelectModelField
 import io.github.aoguai.sesameag.model.modelFieldExt.IntegerModelField
 import io.github.aoguai.sesameag.task.ModelTask
 import io.github.aoguai.sesameag.task.TaskCommon
+import io.github.aoguai.sesameag.task.TaskExecutionReport
 import io.github.aoguai.sesameag.task.reserve.ReserveRpcCall
 import io.github.aoguai.sesameag.util.Log
 import io.github.aoguai.sesameag.util.ResChecker
@@ -39,7 +40,7 @@ class EcoProtection : ModelTask() {
         val modelFields = ModelFields()
         modelFields.addField(
             BooleanModelField("ancientTreeOnlyWeek", "古树保护 | 仅周一三五", false).withDesc(
-                "开启后在周一、周三、周五执行古树保护；关闭后早上 8 点后每天都会尝试执行。"
+                "选好城市后，早上 8 点起尝试保护古树。开启后只在周一、周三和周五尝试，关闭后每天都可能执行。"
             ).also { ancientTreeOnlyWeek = it }
         )
         modelFields.addField(
@@ -48,11 +49,11 @@ class EcoProtection : ModelTask() {
                 "古树保护 | 城市区划",
                 LinkedHashSet<String?>()
             ) { AreaCode.getList() }.withDesc(
-                "选择需要自动保护古树的城市区划代码；只会处理列表中的城市，留空时不会执行古树保护。"
+                "仅在所选地区消耗森林能量保护古树。清空列表即可停止古树保护。"
             ).also { ancientTreeCityCodeList = it })
         modelFields.addField(
             IntegerModelField("marathonEnergyLimit", "马拉松证书 | 单项能量上限（g）", 0)
-                .withDesc("0 关闭；仅按活动实际成本领取首张证书，已有证书不追加助力。成本超过上限时不兑换。")
+                .withDesc("每个活动最多花多少克能量申请首张证书。填 0 关闭；费用超出上限或已持有证书时，不再投入能量。")
                 .also { marathonEnergyLimit = it }
         )
         return modelFields
@@ -135,11 +136,13 @@ class EcoProtection : ModelTask() {
                         continue
                     }
                     val before = data.optJSONObject("activityCertVO")?.optInt("energy", 0) ?: 0
+                    if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
                     val exchange = JSONObject(EcoProtectionRpcCall.doRubickActivity(
                         "marathonWater", activityId, JSONObject().put("donateNum", cost).put("incrNum", cost),
                     ))
                     if (!ResChecker.checkRes(TAG, exchange)) {
                         Log.error(TAG, "马拉松证书申请返回失败 activityId=$activityId raw=$exchange")
+                        continue
                     }
                     val refreshed = JSONObject(EcoProtectionRpcCall.doRubickActivity("marathonHome", activityId, query))
                     if (!ResChecker.checkRes(TAG, refreshed)) {
@@ -188,6 +191,7 @@ class EcoProtection : ModelTask() {
                         val districtCode = districtInfo.getString("districtCode")
                         districtDetail(districtCode)
                     }
+                    if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
                     ancientTreeToday(cityCode)
                 }
             } catch (th: Throwable) {
@@ -230,6 +234,7 @@ class EcoProtection : ModelTask() {
                                 val protectExpense = ancientTreeInfo.getInt("protectExpense")
                                 cityCode = ancientTreeInfo.getString("cityCode")
                                 if (currentEnergy < protectExpense) break
+                                if (TaskExecutionReport.current()?.forestWritesRestricted?.get() == true) return
                                 jo = JSONObject(EcoProtectionRpcCall.protect(activityId, projectId, cityCode))
                                 if (ResChecker.checkRes(TAG, jo)) {
                                     Log.forest(
